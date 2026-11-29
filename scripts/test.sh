@@ -11,6 +11,7 @@ test_modules=(
   tests.test_parse_properties
   tests.test_q_support
   tests.test_telemetry
+  tests.test_pool_management
 )
 
 if [[ $# -eq 0 ]]; then
