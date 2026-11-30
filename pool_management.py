@@ -50,10 +50,19 @@ def _safe_acknowledgement(response):
         if type(code) is not int or not 0 <= code <= 65535:
             code = None
         message = message.casefold() if isinstance(message, str) else ""
-        if any(word in message for word in ("password", "auth", "credential", "permission", "denied", "login")):
+        message = message.removeprefix("pool set error:").strip()
+        if any(word in message for word in (
+            "password", "auth", "credential", "permission", "denied", "login",
+            "username err", "userpass err",
+        )):
             category = "authentication"
-        elif any(word in message for word in ("parameter", "argument", "format", "invalid", "range", "index", "slot")):
+        elif any(word in message for word in (
+            "parameter", "argument", "format", "invalid", "range", "index", "slot",
+            "pool num must", "length is too long",
+        )):
             category = "parameter"
+        elif message == "the pool set error":
+            category = "firmware_storage"
         elif any(word in message for word in ("unknown", "unsupported", "command")):
             category = "command"
         elif "pool" in message:

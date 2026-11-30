@@ -172,11 +172,20 @@ class PoolManagementTests(unittest.TestCase):
             "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "password rejected"}],
         }), "status E, code 132, category authentication")
         self.assertEqual(pools._safe_acknowledgement({
+            "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "Pool set error: username err"}],
+        }), "status E, code 132, category authentication")
+        self.assertEqual(pools._safe_acknowledgement({
             "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "invalid parameter"}],
         }), "status E, code 132, category parameter")
         self.assertEqual(pools._safe_acknowledgement({
             "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "pool index invalid"}],
         }), "status E, code 132, category parameter")
+        self.assertEqual(pools._safe_acknowledgement({
+            "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "Pool set error: pool num must between 0 and 2"}],
+        }), "status E, code 132, category parameter")
+        self.assertEqual(pools._safe_acknowledgement({
+            "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "Pool set error: The pool set error"}],
+        }), "status E, code 132, category firmware_storage")
 
     def test_canaan_preflight_error_identifies_safe_checkpoint(self):
         coordinator = SimpleNamespace(settings={"host": "miner.invalid", "port": 4028,
