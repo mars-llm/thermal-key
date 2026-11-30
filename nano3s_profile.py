@@ -4,25 +4,41 @@ import re
 
 if __package__:
     from .telemetry import TelemetryError, _entry
-    from .thermal import Miner, _successful_status_msg, device_key_from_product
+    from .thermal import CommandOutcome, Miner, _successful_status_msg
 else:
     from telemetry import TelemetryError, _entry
-    from thermal import Miner, _successful_status_msg, device_key_from_product
+    from thermal import CommandOutcome, Miner, _successful_status_msg
 
 
 FACTORY_PROFILES = {"Low": 0, "Medium": 1, "High": 2}
 
 
+class ProfileWriteError(TelemetryError):
+    """A sanitized write outcome; acknowledgement is not active mode readback."""
+
+    def __init__(self, outcome, phase):
+        self.outcome = outcome
+        self.phase = phase
+        super().__init__(f"Nano 3S profile {phase}: {outcome.value}")
+
+
 class Nano3SProfileClient:
     def __init__(self, host, port, timeout, *, firmware):
+        if not isinstance(firmware, str) or not firmware.strip():
+            raise ValueError("A verified Nano 3S firmware version is required")
         self.firmware = firmware
         self.miner = Miner(host, port, timeout, retries=0)
 
-    def read_mode(self):
+    def _verify_identity(self):
         version = _entry(self.miner.cmd("version"), "VERSION")
-        if (device_key_from_product(version.get("PROD") or version.get("MODEL")) != "nano3s"
+        product = version.get("PROD") or version.get("MODEL")
+        if (not isinstance(product, str)
+                or "".join(product.casefold().split()) not in {"avalonnano3s", "nano3s"}
                 or version.get("LVERSION") != self.firmware):
             raise TelemetryError("Nano 3S profile mapping is not verified for this model and firmware")
+
+    def read_mode(self):
+        self._verify_identity()
         message = _successful_status_msg(self.miner.ascset("0,workmode,get"))
         match = re.fullmatch(r"(?:ASC 0 set info: )?workmode ([012])", message)
         if match is None:
@@ -37,12 +53,38 @@ class Nano3SProfileClient:
         boards = [row for row in rows if isinstance(row, dict) and ("MM ID0" in row or "MM ID0:Summary" in row)]
         stats = _entry({**response, "STATS": boards}, "STATS")
         raw = stats.get("MM ID0") or stats.get("MM ID0:Summary")
-        return isinstance(raw, str) and re.findall(r"\bADJ\[(\d+)\]", raw) == ["1"]
+        if not isinstance(raw, str):
+            return False
+        markers = list(re.finditer(r"\bADJ\[", raw))
+        return len(markers) == 1 and raw.startswith("1]", markers[0].end())
 
-    def write_mode(self, mode):
-        """Send one request after the caller verifies model, firmware and calibration."""
+    def write_mode(self, mode, *, before_send=None):
+        """Preflight and send once; optional thread-safe gate runs immediately before send."""
         if type(mode) is not int or mode not in FACTORY_PROFILES.values():
             raise ValueError("Only Nano 3S factory work modes may be written")
-        result = self.miner.ascset(f"0,workmode,set,{mode}")
-        if _successful_status_msg(result) != "ASC 0 set OK":
-            raise TelemetryError("Nano 3S profile request was not acknowledged")
+        phase = "model/firmware preflight"
+        try:
+            self._verify_identity()
+            phase = "calibration preflight"
+            if not self.calibrated():
+                raise TelemetryError("Nano 3S is not calibrated")
+        except (TelemetryError, OSError, ValueError):
+            raise ProfileWriteError(CommandOutcome.NOT_SENT, phase) from None
+        if before_send is not None:
+            try:
+                allowed = before_send() is True
+            except Exception:
+                allowed = False
+            if not allowed:
+                raise ProfileWriteError(CommandOutcome.NOT_SENT, "caller gate")
+
+        result = self.miner.submit_command("ascset", f"0,workmode,set,{mode}")
+        if (result.outcome is CommandOutcome.NOT_SENT
+                or result.outcome is CommandOutcome.DEVICE_REPORTED_FAILURE):
+            raise ProfileWriteError(result.outcome, "submission")
+        statuses = result.response.get("STATUS") if isinstance(result.response, dict) else None
+        # This firmware also returns an informational status for this exact acknowledgement.
+        if (isinstance(statuses, list) and len(statuses) == 1
+                and _successful_status_msg(result.response) == "ASC 0 set OK"):
+            return CommandOutcome.DEVICE_REPORTED_SUCCESS
+        raise ProfileWriteError(CommandOutcome.OUTCOME_UNKNOWN, "submission")
