@@ -224,8 +224,22 @@ class PoolManagementTests(unittest.TestCase):
             with self.assertRaisesRegex(pools.PoolOperationError, "activation not verified") as caught:
                 controller.apply(desired)
         self.assertNotIn("Worker is private", str(caught.exception))
+        self.assertEqual(caught.exception.outcome, pools.PoolOutcome.ACTIVATION_PENDING)
         self.assertEqual([call.args[0] for call in send.call_args_list], ["setpool"] * 3)
         self.assertEqual(caught.exception.acknowledged_steps, ("setpool slot 1", "setpool slot 2", "setpool slot 0"))
+
+    def test_canaan_inspection_distinguishes_slot_index_from_failover_priority(self):
+        controller = self.canaan()
+        desired = pools.pool_credentials(self.credentials, "mini3")
+        reply = canaan_slots([(row[1], row[2]) for row in desired])
+        reply["POOLS"][0]["Priority"], reply["POOLS"][1]["Priority"] = 1, 0
+        with patch.object(controller, "preflight"), patch.object(controller.miner, "cmd", return_value=reply):
+            result = controller.inspect(desired)
+        self.assertEqual(result["slot_order"], list(pools.POOL_ORDER))
+        self.assertEqual(result["pool_order"], ["Braiins", "Ocean", "CKPool EU"])
+        self.assertTrue(result["worker_matches"])
+        self.assertFalse(result["priority_matches"])
+        self.assertFalse(result["matches"])
 
     def test_canaan_does_not_write_priority_when_it_already_matches(self):
         coordinator = SimpleNamespace(settings={"host": "miner.invalid", "port": 4028,

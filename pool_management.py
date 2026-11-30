@@ -37,6 +37,7 @@ class PoolOutcome(Enum):
     NOT_SENT = "not_sent"
     OUTCOME_UNKNOWN = "outcome_unknown"
     REJECTED = "device_reported_failure"
+    ACTIVATION_PENDING = "activation_pending"
     VERIFIED = "readback_verified"
 
 
@@ -411,8 +412,11 @@ class CanaanPoolController:
         return slots
 
     def inspect(self, desired):
+        _validate_canaan_slots(desired)
         self.preflight()
         current = self.read_slots()
+        if self.coordinator.gate_status() is not None:
+            raise PoolOperationError("power/monitor gate during readback", outcome=PoolOutcome.NOT_SENT)
         expected = {index: (slot[1], slot[2], index) for index, slot in enumerate(desired)}
         endpoints_match = all(current[index][0] == expected[index][0] for index in range(3))
         worker_matches = all(current[index][1] == expected[index][1] for index in range(3))
@@ -420,6 +424,7 @@ class CanaanPoolController:
         pool_order = [_pool_label(url) for _, (url, _user, _priority) in
                       sorted(current.items(), key=lambda item: item[1][2])]
         return {"matches": endpoints_match and worker_matches and priorities_match,
+                "slot_order": [_pool_label(current[index][0]) for index in range(3)],
                 "pool_order": pool_order, "worker_matches": worker_matches,
                 "priority_matches": priorities_match, "password_readback_supported": False}
 
@@ -492,7 +497,10 @@ class CanaanPoolController:
             raise TelemetryError("Miner power or monitoring changed during pool readback")
         if any(readback[index][:2] != tuple(slot_settings[index][1:3]) for index in range(3)):
             if activation_pending:
-                raise PoolOperationError("firmware acknowledged slots; miner restart requested, activation not verified")
+                raise PoolOperationError(
+                    "firmware acknowledged slots; miner restart requested, activation not verified",
+                    outcome=PoolOutcome.ACTIVATION_PENDING,
+                )
             raise PoolOperationError("pool slot readback mismatch")
         return readback
 
