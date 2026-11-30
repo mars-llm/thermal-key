@@ -152,6 +152,37 @@ class TelemetryTests(unittest.TestCase):
             with self.subTest(stats=stats):
                 self.assertTrue(all(value is None for value in telemetry.nano3s_operating_metrics(stats).values()))
 
+    def test_mini3_night_does_not_substitute_other_temperatures_for_missing_asic_values(self):
+        stats = {"STATUS": [{"STATUS": "S"}], "STATS": [
+            {"Elapsed": 30}, {"MM ID0": "WORKMODE[2] TAvg[0] TMax[0] ITemp[31] HBTemp[25] TarT[80]"},
+        ]}
+        self.assertEqual(telemetry.mini3_operating_metrics(stats), {
+            "work_mode": "Night", "inlet_temperature_c": 31,
+            "asic_average_temperature_c": None, "asic_max_temperature_c": None,
+        })
+
+    def test_mini3_asic_values_keep_max_and_average_distinct(self):
+        metrics = telemetry.mini3_operating_metrics(responses("WORKMODE[0] TAvg[72.5] TMax[79]")[1])
+        self.assertEqual(metrics, {"work_mode": "Heater", "inlet_temperature_c": None,
+                                  "asic_average_temperature_c": 72.5, "asic_max_temperature_c": 79})
+        for invalid in ("NaN", "-12", "151", "72C", "78] TMax[79"):
+            with self.subTest(invalid=invalid):
+                stats = responses(f"WORKMODE[1] TAvg[69] TMax[{invalid}]")[1]
+                metrics = telemetry.mini3_operating_metrics(stats)
+                self.assertEqual(metrics["asic_average_temperature_c"], 69)
+                self.assertIsNone(metrics["asic_max_temperature_c"])
+
+    def test_mini3_rejects_malformed_and_ambiguous_board_replies(self):
+        for rows in ({"MM ID0": "TMax[79]"}, [{"Elapsed": 1}], [None],
+                     [{"MM ID0": " "}], [{"MM ID0": "x" * 65537}],
+                     [{"MM ID0": "TMax[79]"}, {"MM ID0:Summary": "TMax[79]"}]):
+            with self.subTest(row_type=type(rows)), self.assertRaises(telemetry.TelemetryError):
+                telemetry.mini3_operating_metrics({"STATUS": [{"STATUS": "S"}], "STATS": rows})
+        failed = responses("WORKMODE[0] TMax[79]")[1]
+        failed["STATUS"].append({"STATUS": "E"})
+        with self.assertRaises(telemetry.TelemetryError):
+            telemetry.mini3_operating_metrics(failed)
+
 
 if __name__ == "__main__":
     unittest.main()

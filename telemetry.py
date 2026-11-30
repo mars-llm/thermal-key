@@ -1,4 +1,4 @@
-"""Bounded, read-only Avalon Q snapshots for monitoring consumers."""
+"""Bounded, read-only Avalon telemetry for monitoring consumers."""
 
 import argparse
 from datetime import datetime, timezone
@@ -8,10 +8,10 @@ import re
 import sys
 
 if __package__:
-    from .thermal import (Miner, device_key_from_product, firmware_diagnostics,
+    from .thermal import (Miner, _valid_response_status, device_key_from_product, firmware_diagnostics,
                           mode_name, summarize_firmware_diagnostics)
 else:
-    from thermal import (Miner, device_key_from_product, firmware_diagnostics,
+    from thermal import (Miner, _valid_response_status, device_key_from_product, firmware_diagnostics,
                          mode_name, summarize_firmware_diagnostics)
 
 SCHEMA_VERSION = 1
@@ -99,6 +99,34 @@ def nano3s_operating_metrics(stats):
         "work_mode": mode_name(int(mode), "nano3s") if mode in ("0", "1", "2") else None,
         "operating_state": NANO3S_OPERATING_STATES.get(_stats_field(text, "STATE")),
         "inlet_temperature_c": _number(_stats_field(text, "ITemp"), -40, 150),
+    }
+
+
+def mini3_operating_metrics(stats):
+    """Decode the Mini 3 board row from a confirmed, detailed stats reply."""
+    if not isinstance(stats, dict) or not _valid_response_status(stats, required=True):
+        raise TelemetryError("Avalon Mini 3 status request failed")
+    rows = stats.get("STATS")
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise TelemetryError("Invalid Avalon Mini 3 status section")
+    boards = [row for row in rows if "MM ID0" in row or "MM ID0:Summary" in row]
+    if len(boards) != 1:
+        raise TelemetryError("Missing or ambiguous Avalon Mini 3 board data")
+    text = boards[0].get("MM ID0", boards[0].get("MM ID0:Summary"))
+    if not isinstance(text, str) or not text.strip() or len(text) > 65536:
+        raise TelemetryError("Invalid Avalon Mini 3 board data")
+
+    mode = _stats_field(text, "WORKMODE")
+
+    def asic_temperature(key):
+        value = _number(_stats_field(text, key), maximum=150)
+        return value if value is not None and value > 0 else None  # Zero in Night is not a reading.
+
+    return {
+        "work_mode": mode_name(int(mode), "mini3") if mode in ("0", "1", "2") else None,
+        "inlet_temperature_c": _number(_stats_field(text, "ITemp"), -40, 150),
+        "asic_average_temperature_c": asic_temperature("TAvg"),
+        "asic_max_temperature_c": asic_temperature("TMax"),
     }
 
 
