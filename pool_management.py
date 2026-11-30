@@ -28,7 +28,7 @@ class PoolPlanError(TelemetryError):
         self.phase = phase
         self.target = target
         self.step = getattr(error, "step", None)
-        self.cause_type = type(error).__name__
+        self.cause_type = getattr(error, "cause_type", type(error).__name__)
         detail = f" ({self.step})" if self.step else ""
         super().__init__(f"Pool plan failed during {phase}{detail} for {target} ({self.cause_type})")
 
@@ -36,8 +36,9 @@ class PoolPlanError(TelemetryError):
 class PoolOperationError(TelemetryError):
     """A pool command failure identified without including device response data."""
 
-    def __init__(self, step):
+    def __init__(self, step, cause=None):
         self.step = step
+        self.cause_type = type(cause).__name__ if cause is not None else "Rejected"
         super().__init__(f"Pool operation was not confirmed at {step}")
 
 
@@ -288,7 +289,7 @@ class CanaanPoolController:
             try:
                 response = self.miner.cmd("setpool", parameter)
             except (TelemetryError, OSError, ValueError) as error:
-                raise PoolOperationError(f"setpool slot {index}") from error
+                raise PoolOperationError(f"setpool slot {index}", error) from None
             if not isinstance(response, dict) or not _valid_response_status(response, required=True):
                 raise PoolOperationError(f"setpool slot {index} acknowledgement")
         if self.coordinator.gate_status() is not None:
@@ -296,13 +297,13 @@ class CanaanPoolController:
         try:
             priority = self.miner.cmd("poolpriority", "0,1,2")
         except (TelemetryError, OSError, ValueError) as error:
-            raise PoolOperationError("poolpriority command") from error
+            raise PoolOperationError("poolpriority command", error) from None
         if not isinstance(priority, dict) or not _valid_response_status(priority, required=True):
             raise PoolOperationError("poolpriority acknowledgement")
         try:
             readback = self.read_slots()
         except (TelemetryError, OSError, ValueError) as error:
-            raise PoolOperationError("pool slot readback") from error
+            raise PoolOperationError("pool slot readback", error) from None
         if any(readback[index] != (slot_settings[index][1], slot_settings[index][2], index)
                for index in range(3)):
             raise PoolOperationError("pool slot readback mismatch")

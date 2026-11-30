@@ -147,6 +147,7 @@ class PoolManagementTests(unittest.TestCase):
         with self.assertRaises(pools.PoolOperationError) as caught:
             controller.apply(pools.pool_credentials(self.credentials, "mini3"))
         self.assertEqual(caught.exception.step, "setpool slot 1")
+        self.assertEqual(caught.exception.cause_type, "TelemetryError")
         self.assertEqual(calls, ["setpool"])
         self.assertNotIn("wallet", str(caught.exception))
         self.assertNotIn("local-secret", str(caught.exception))
