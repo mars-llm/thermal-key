@@ -2,10 +2,11 @@
 
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pool_management as pools
 from telemetry import TelemetryError
+from thermal import CommandOutcome, CommandResult
 
 
 def response(section, rows):
@@ -23,6 +24,13 @@ class PoolManagementTests(unittest.TestCase):
     def setUp(self):
         self.credentials = {"payout_address": "wallet", "braiins_account": "account",
                             "stratum_password": "opaque"}
+
+    def canaan(self, model="Avalon Mini 3"):
+        return pools.CanaanPoolController(
+            SimpleNamespace(settings={"host": "miner.invalid", "port": 4028, "timeout": 1},
+                            gate_status=lambda: None),
+            {"model": model, "worker": "mini3", "web_username": "admin", "web_password": "synthetic"},
+        )
 
     def test_pool_order_and_worker_names_are_deterministic(self):
         result = pools.pool_credentials(self.credentials, "nano3s")
@@ -42,7 +50,7 @@ class PoolManagementTests(unittest.TestCase):
                                                 "timeout": 1}, gate_status=lambda: None)
         controller = pools.CanaanPoolController(coordinator, {
             "model": "Avalon Nano 3S", "worker": "nano3s", "web_username": "admin",
-            "web_password": "local", 
+            "web_password": "local",
         })
         with patch.object(controller.miner, "cmd", side_effect=[
             response("VERSION", [{"PROD": "Avalon Nano 3S"}]),
@@ -72,6 +80,9 @@ class PoolManagementTests(unittest.TestCase):
                    if key not in {"stratumPassword", "fallbackStratumPassword"}}}
         controller._request = lambda *_args, **_kwargs: info
         self.assertTrue(controller.inspect(desired)["matches"])
+        info["stratumTLS"] = 0
+        self.assertFalse(controller.inspect(desired)["matches"])
+        info["stratumTLS"] = False
         info["fallbackStratumUser"] = "wrong"
         self.assertFalse(controller.inspect(desired)["matches"])
 
@@ -127,7 +138,8 @@ class PoolManagementTests(unittest.TestCase):
             pools.apply_pool_plan(controllers, {"a": {"worker": "nano3s"}, "b": {"worker": "mini3"}},
                                   self.credentials, nerdqx,
                                   pools.nerdqx_pool_credentials(self.credentials, "nerdqx"))
-        self.assertEqual(str(caught.exception), "Pool plan failed during Canaan preflight for unit 1 (TelemetryError)")
+        self.assertEqual(caught.exception.phase, "Canaan preflight")
+        self.assertEqual(caught.exception.outcome, pools.PoolOutcome.NOT_SENT)
         self.assertEqual(events, [("preflight", "a")])
 
     def test_canaan_write_error_identifies_slot_without_echoing_parameters(self):
@@ -143,10 +155,11 @@ class PoolManagementTests(unittest.TestCase):
             calls.append(command)
             raise TelemetryError("transport failed")
 
-        controller.miner.cmd = fail
+        controller.preflight = Mock()
+        controller.miner.submit_command = fail
         with self.assertRaises(pools.PoolOperationError) as caught:
             controller.apply(pools.pool_credentials(self.credentials, "mini3"))
-        self.assertEqual(caught.exception.step, "setpool slot 1")
+        self.assertEqual(caught.exception.step, "Canaan apply or readback")
         self.assertEqual(caught.exception.cause_type, "TelemetryError")
         self.assertEqual(calls, ["setpool"])
         self.assertNotIn("wallet", str(caught.exception))
@@ -159,9 +172,10 @@ class PoolManagementTests(unittest.TestCase):
             "model": "Avalon Mini 3", "worker": "mini3", "web_username": "admin",
             "web_password": "local-secret",
         })
-        controller.miner.cmd = lambda *_args: {
+        controller.preflight = Mock()
+        controller.miner.submit_command = lambda *_args: CommandResult.from_response({
             "STATUS": [{"STATUS": "E", "Code": 14, "Msg": "private response must not be shown"}],
-        }
+        })
         with self.assertRaises(pools.PoolOperationError) as caught:
             controller.apply(pools.pool_credentials(self.credentials, "mini3"))
         self.assertEqual(caught.exception.acknowledgement, "status E, code 14, category unclassified")
@@ -204,13 +218,14 @@ class PoolManagementTests(unittest.TestCase):
         acknowledgement = {"STATUS": [{
             "STATUS": "S", "Code": 133, "Msg": "Worker is private. Please reboot miner to make config work.",
         }]}
-        with patch.object(controller.miner, "cmd", side_effect=[
-            acknowledgement, acknowledgement, acknowledgement, canaan_slots([("old", "old")] * 3),
-        ]) as send:
+        controller.preflight = Mock()
+        with patch.object(controller.miner, "submit_command", return_value=CommandResult.from_response(acknowledgement)) as send, \
+                patch.object(controller.miner, "cmd", return_value=canaan_slots([("old", "old")] * 3)):
             with self.assertRaisesRegex(pools.PoolOperationError, "activation not verified") as caught:
                 controller.apply(desired)
         self.assertNotIn("Worker is private", str(caught.exception))
-        self.assertEqual([call.args[0] for call in send.call_args_list], ["setpool"] * 3 + ["pools"])
+        self.assertEqual([call.args[0] for call in send.call_args_list], ["setpool"] * 3)
+        self.assertEqual(caught.exception.acknowledged_steps, ("setpool slot 1", "setpool slot 2", "setpool slot 0"))
 
     def test_canaan_does_not_write_priority_when_it_already_matches(self):
         coordinator = SimpleNamespace(settings={"host": "miner.invalid", "port": 4028,
@@ -221,11 +236,11 @@ class PoolManagementTests(unittest.TestCase):
         })
         desired = pools.pool_credentials(self.credentials, "avalonq")
         applied = canaan_slots([(row[1], row[2]) for row in desired])
-        with patch.object(controller.miner, "cmd", side_effect=[
-            response("SETPOOL", []), response("SETPOOL", []), response("SETPOOL", []), applied,
-        ]) as send:
+        controller.preflight = Mock()
+        with patch.object(controller.miner, "submit_command", return_value=CommandResult.from_response(response("SETPOOL", []))) as send, \
+                patch.object(controller.miner, "cmd", return_value=applied):
             self.assertEqual(controller.apply(desired), pools.POOL_ORDER)
-        self.assertEqual([call.args[0] for call in send.call_args_list], ["setpool"] * 3 + ["pools"])
+        self.assertEqual([call.args[0] for call in send.call_args_list], ["setpool"] * 3)
 
     def test_canaan_accepts_only_the_documented_multiline_setpool_success(self):
         transport = pools.PoolWriteMiner("miner.invalid")
@@ -254,6 +269,86 @@ class PoolManagementTests(unittest.TestCase):
                 controller.preflight()
         self.assertEqual(caught.exception.step, "power/monitor gate")
         send.assert_not_called()
+
+    def test_apply_checks_model_again_before_any_write(self):
+        for current in ("Unknown device", "Avalon Q", []):
+            with self.subTest(current=current):
+                controller = self.canaan("Unknown" if current == "Unknown device" else "Avalon Mini 3")
+                with patch.object(controller.miner, "cmd", return_value=response("VERSION", [{"PROD": current}])), \
+                        patch.object(controller.miner, "submit_command") as send:
+                    with self.assertRaises(pools.PoolOperationError) as caught:
+                        controller.apply(pools.pool_credentials(self.credentials, "mini3"))
+                    self.assertEqual(caught.exception.outcome, pools.PoolOutcome.NOT_SENT)
+                    send.assert_not_called()
+
+    def test_malformed_status_does_not_break_error_reporting(self):
+        self.assertEqual(pools._safe_acknowledgement({"STATUS": [{"STATUS": []}]}),
+                         "status unknown, category unclassified")
+
+    def test_invalid_later_setting_stops_before_preflight_or_write(self):
+        controllers = {"a": Mock(), "b": Mock()}
+        nerdqx = Mock()
+        desired = pools.nerdqx_pool_credentials(self.credentials, "nerdqx")
+        for invalid_miners, invalid_desired in (
+            ({"a": {"worker": "mini3"}, "b": {"worker": "bad worker"}}, desired),
+            ({"a": {"worker": "mini3"}, "b": {"worker": "nano3s"}}, {**desired, "extra": True}),
+        ):
+            with self.assertRaises(pools.PoolPlanError) as caught:
+                pools.apply_pool_plan(controllers, invalid_miners, self.credentials, nerdqx, invalid_desired)
+            self.assertEqual(caught.exception.phase, "plan validation")
+            self.assertEqual(caught.exception.outcome, pools.PoolOutcome.NOT_SENT)
+        for controller in (*controllers.values(), nerdqx):
+            self.assertEqual(controller.mock_calls, [])
+
+    def test_partial_apply_reports_verified_targets_and_does_not_continue(self):
+        controllers = {"a": Mock(), "b": Mock(), "c": Mock()}
+        nerdqx = Mock()
+        workers = {name: {"worker": name} for name in controllers}
+        controllers["b"].apply.side_effect = pools.PoolOperationError("setpool slot 2")
+        with self.assertRaises(pools.PoolPlanError) as caught:
+            pools.apply_pool_plan(controllers, workers, self.credentials, nerdqx,
+                                  pools.nerdqx_pool_credentials(self.credentials, "nerdqx"))
+        self.assertEqual(caught.exception.outcome, pools.PoolOutcome.OUTCOME_UNKNOWN)
+        self.assertEqual(caught.exception.completed, ("unit 1",))
+        self.assertEqual(caught.exception.pending, ("unit 3", "NerdQX"))
+        controllers["b"].apply.assert_called_once()
+        controllers["c"].apply.assert_not_called()
+        nerdqx.apply.assert_not_called()
+
+    def test_canaan_uses_typed_transport_outcome_without_replay(self):
+        for wire, outcome in ((CommandOutcome.NOT_SENT, pools.PoolOutcome.NOT_SENT),
+                              (CommandOutcome.OUTCOME_UNKNOWN, pools.PoolOutcome.OUTCOME_UNKNOWN)):
+            controller = self.canaan()
+            controller.preflight = Mock()
+            with patch.object(controller.miner, "submit_command", return_value=CommandResult(wire, detail="synthetic-secret")) as send:
+                with self.assertRaises(pools.PoolOperationError) as caught:
+                    controller.apply(pools.pool_credentials(self.credentials, "mini3"))
+                self.assertEqual(caught.exception.outcome, outcome)
+                self.assertNotIn("synthetic-secret", str(caught.exception))
+                send.assert_called_once()
+
+    def test_nerdqx_transport_disables_proxy_and_redirects(self):
+        controller = pools.NerdQXPoolController({"url": "http://10.0.0.1"}, lambda: None)
+        with patch.object(pools, "build_opener", wraps=pools.build_opener) as build, \
+                patch("urllib.request.OpenerDirector.open") as request:
+            reply = request.return_value.__enter__.return_value
+            reply.status, reply.read.return_value = 204, b""
+            controller._request(controller.update_url, "PATCH", {})
+        proxies, redirects = build.call_args.args
+        self.assertEqual(proxies.proxies, {})
+        self.assertIsNone(redirects().redirect_request(None, None, 302, "", {}, "http://elsewhere.invalid"))
+        request.assert_called_once()
+
+    def test_nerdqx_rejects_malformed_url_and_wrong_mode_before_write(self):
+        for url in ("http://@10.0.0.1", "http://10.0.0.1:65536", "http://10.0.0.1:0"):
+            with self.assertRaises(TelemetryError):
+                pools.NerdQXPoolController({"url": url}, lambda: None)
+        controller = pools.NerdQXPoolController({"url": "http://10.0.0.1"}, lambda: None)
+        controller._request = Mock(return_value={"deviceModel": "NerdQX", "stratum": {"poolMode": False}})
+        with self.assertRaises(pools.PoolOperationError) as caught:
+            controller.apply(pools.nerdqx_pool_credentials(self.credentials, "nerdqx"))
+        self.assertEqual(caught.exception.outcome, pools.PoolOutcome.NOT_SENT)
+        controller._request.assert_called_once_with(controller.info_url)
 
 
 if __name__ == "__main__":
