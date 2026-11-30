@@ -760,6 +760,57 @@ def evaluate_health(stats: Dict, baseline_hashrate: Optional[float] = None, *,
     }
 
 
+class ThermalLoadRamp:
+    """Propose ordered load levels from verified, continuous observations."""
+
+    MAX_SAMPLE_GAP_SECONDS = 90
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self._level = None
+        self._floor_observed = False
+        self._last_observed_at = None
+        self._rise_eligible_since = None
+
+    @staticmethod
+    def hold_seconds(room_deficit_c):
+        if room_deficit_c >= 2:
+            return 60
+        if room_deficit_c >= 1:
+            return 120
+        return 240
+
+    def next_level(self, current, ceiling, *, room_deficit_c, now):
+        """Use a low-first start, immediate reductions, and readback-led rises."""
+        room_deficit_c = _to_float(room_deficit_c, None)
+        now = _to_float(now, None)
+        if (type(current) is not int or type(ceiling) is not int or min(current, ceiling) < 0
+                or room_deficit_c is None or now is None):
+            self.reset()
+            return None
+        if self._last_observed_at is not None and not 0 <= now - self._last_observed_at <= self.MAX_SAMPLE_GAP_SECONDS:
+            self.reset()
+        self._last_observed_at = now
+        if current == 0:
+            self._floor_observed = True
+        if current != self._level:
+            self._rise_eligible_since = None
+            self._level = current
+        if not self._floor_observed or room_deficit_c <= 0:
+            self._rise_eligible_since = None
+            return 0
+        if current >= ceiling:
+            self._rise_eligible_since = None
+            return ceiling
+        if self._rise_eligible_since is None:
+            self._rise_eligible_since = now
+        if now - self._rise_eligible_since < self.hold_seconds(room_deficit_c):
+            return current
+        return current + 1
+
+
 class BaselineState(Enum):
     CALIBRATING = "calibrating"
     TRACKING = "tracking"

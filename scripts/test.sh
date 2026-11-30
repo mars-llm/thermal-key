@@ -14,6 +14,7 @@ test_modules=(
   tests.test_pool_management
   tests.test_guardian
   tests.test_nano3s_profile
+  tests.test_thermal_ramp
   tests.test_mujina_telemetry
   tests.test_unified_cli
 )
