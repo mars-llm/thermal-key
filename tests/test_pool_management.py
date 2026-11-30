@@ -75,6 +75,61 @@ class PoolManagementTests(unittest.TestCase):
         info["fallbackStratumUser"] = "wrong"
         self.assertFalse(controller.inspect(desired)["matches"])
 
+    def test_fleet_apply_preflights_every_device_before_any_write(self):
+        events = []
+
+        class Controller:
+            def __init__(self, name, fail=False):
+                self.name, self.fail = name, fail
+
+            def preflight(self):
+                events.append(("preflight", self.name))
+                if self.fail:
+                    raise TelemetryError("no details")
+
+            def apply(self, _slots):
+                events.append(("apply", self.name))
+
+        class NerdQX(Controller):
+            pass
+
+        controllers = {"b": Controller("b"), "a": Controller("a")}
+        nerdqx = NerdQX("nerdqx")
+        pool_values = {**self.credentials}
+        desired = pools.nerdqx_pool_credentials(pool_values, "nerdqx")
+        pools.apply_pool_plan(controllers, {"a": {"worker": "nano3s"}, "b": {"worker": "mini3"}},
+                              pool_values, nerdqx, desired)
+        self.assertEqual(events, [
+            ("preflight", "a"), ("preflight", "b"), ("preflight", "nerdqx"),
+            ("apply", "a"), ("apply", "b"), ("apply", "nerdqx"),
+        ])
+
+    def test_fleet_apply_failure_reports_phase_without_retry_or_later_writes(self):
+        events = []
+
+        class Controller:
+            def __init__(self, name, fail=False):
+                self.name, self.fail = name, fail
+
+            def preflight(self):
+                events.append(("preflight", self.name))
+                if self.fail:
+                    raise TelemetryError("opaque")
+
+            def apply(self, _slots):
+                events.append(("apply", self.name))
+                if self.fail:
+                    raise TelemetryError("opaque")
+
+        controllers = {"a": Controller("a", fail=True), "b": Controller("b")}
+        nerdqx = Controller("nerdqx")
+        with self.assertRaises(pools.PoolPlanError) as caught:
+            pools.apply_pool_plan(controllers, {"a": {"worker": "nano3s"}, "b": {"worker": "mini3"}},
+                                  self.credentials, nerdqx,
+                                  pools.nerdqx_pool_credentials(self.credentials, "nerdqx"))
+        self.assertEqual(str(caught.exception), "Pool plan failed during Canaan preflight for unit 1 (TelemetryError)")
+        self.assertEqual(events, [("preflight", "a")])
+
 
 if __name__ == "__main__":
     unittest.main()

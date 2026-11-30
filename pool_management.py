@@ -21,6 +21,16 @@ POOL_ENDPOINTS = {
 }
 
 
+class PoolPlanError(TelemetryError):
+    """A fail-closed pool-plan failure with a credential-safe phase marker."""
+
+    def __init__(self, phase, target, error):
+        self.phase = phase
+        self.target = target
+        self.cause_type = type(error).__name__
+        super().__init__(f"Pool plan failed during {phase} for {target} ({self.cause_type})")
+
+
 def _valid_text(value, *, max_length=256):
     return (isinstance(value, str) and 0 < len(value) <= max_length
             and not any(char in value for char in ",\r\n\x00"))
@@ -278,3 +288,28 @@ class CanaanPoolController:
                for index in range(3)):
             raise TelemetryError("Miner pool slot readback differs from the requested plan")
         return tuple(slot[0] for slot in slot_settings)
+
+
+def apply_pool_plan(canaan_controllers, miner_settings, values, nerdqx_controller, nerdqx_desired):
+    """Preflight the entire fleet, then apply each miner once with no retry."""
+    ordered = sorted(canaan_controllers)
+    for index, key in enumerate(ordered, start=1):
+        try:
+            canaan_controllers[key].preflight()
+        except (TelemetryError, OSError, ValueError) as error:
+            raise PoolPlanError("Canaan preflight", f"unit {index}", error) from None
+    try:
+        nerdqx_controller.preflight()
+    except (TelemetryError, OSError, ValueError) as error:
+        raise PoolPlanError("NerdQX preflight", "NerdQX", error) from None
+
+    for index, key in enumerate(ordered, start=1):
+        try:
+            slots = pool_credentials(values, miner_settings[key]["worker"])
+            canaan_controllers[key].apply(slots)
+        except (TelemetryError, OSError, ValueError) as error:
+            raise PoolPlanError("Canaan apply", f"unit {index}", error) from None
+    try:
+        nerdqx_controller.apply(nerdqx_desired)
+    except (TelemetryError, OSError, ValueError) as error:
+        raise PoolPlanError("NerdQX apply", "NerdQX", error) from None
