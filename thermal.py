@@ -27,15 +27,17 @@ MODE_NAMES = {0: "Heater", 1: "Mining", 2: "Night"}
 MODE_ABBREV = {0: "H", 1: "M", 2: "N"}
 Q_MODE_NAMES = {0: "Eco", 1: "Standard", 2: "Super"}
 Q_MODE_ABBREV = {0: "E", 1: "S", 2: "Su"}
+NANO3S_MODE_NAMES = {0: "Low", 1: "Medium", 2: "High"}
+NANO3S_MODE_ABBREV = {0: "L", 1: "M", 2: "H"}
 
 
 def mode_name(mode, device_key="mini3"):
-    names = Q_MODE_NAMES if device_key == "q" else MODE_NAMES
+    names = {"q": Q_MODE_NAMES, "nano3s": NANO3S_MODE_NAMES}.get(device_key, MODE_NAMES)
     return names.get(mode, "UNKNOWN")
 
 
 def mode_abbreviation(mode, device_key="mini3"):
-    names = Q_MODE_ABBREV if device_key == "q" else MODE_ABBREV
+    names = {"q": Q_MODE_ABBREV, "nano3s": NANO3S_MODE_ABBREV}.get(device_key, MODE_ABBREV)
     return names.get(mode, "?")
 
 DEVICE_PROFILES = {

@@ -4,13 +4,13 @@ import re
 
 if __package__:
     from .telemetry import TelemetryError, _entry
-    from .thermal import CommandOutcome, Miner, _successful_status_msg
+    from .thermal import CommandOutcome, Miner, NANO3S_MODE_NAMES, _successful_status_msg
 else:
     from telemetry import TelemetryError, _entry
-    from thermal import CommandOutcome, Miner, _successful_status_msg
+    from thermal import CommandOutcome, Miner, NANO3S_MODE_NAMES, _successful_status_msg
 
 
-FACTORY_PROFILES = {"Low": 0, "Medium": 1, "High": 2}
+FACTORY_PROFILES = {name: index for index, name in NANO3S_MODE_NAMES.items()}
 
 
 class ProfileWriteError(TelemetryError):

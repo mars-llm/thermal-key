@@ -70,21 +70,49 @@ def _version(value):
     return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.+-]{1,80}", value) else None
 
 
+def _stats_text(stats):
+    row = _entry(stats, "STATS")
+    text = row.get("MM ID0:Summary") or row.get("MM ID0")
+    if not isinstance(text, str) or not text or len(text) > 65536:
+        raise TelemetryError("Invalid telemetry stats")
+    return text
+
+
+def _stats_field(text, key):
+    matches = re.findall(r"(?<![A-Za-z0-9_])" + re.escape(key) + r"\[([^\]]*)\]", text)
+    return matches[0].strip() if len(matches) == 1 else None
+
+
+NANO3S_OPERATING_STATES = {
+    "0": "Initializing", "1": "Working", "2": "Standby", "3": "Idle", "4": "Fault",
+}
+
+
+def nano3s_operating_metrics(stats):
+    """Decode the Nano 3S compact read; its STATE enum differs from the Q's."""
+    try:
+        text = _stats_text(stats)
+    except TelemetryError:
+        text = ""  # Optional read; keep valid hashrate and pool telemetry.
+    mode = _stats_field(text, "MODE")
+    return {
+        "work_mode": mode_name(int(mode), "nano3s") if mode in ("0", "1", "2") else None,
+        "operating_state": NANO3S_OPERATING_STATES.get(_stats_field(text, "STATE")),
+        "inlet_temperature_c": _number(_stats_field(text, "ITemp"), -40, 150),
+    }
+
+
 def normalize_snapshot(version, stats, summary):
     """Normalize three confirmed responses without exposing raw response objects."""
     ver = _entry(version, "VERSION")
     product = ver.get("PROD") or ver.get("MODEL")
     if not isinstance(product, str) or device_key_from_product(product) != "q":
         raise TelemetryError("Unsupported telemetry model")
-    row = _entry(stats, "STATS")
+    text = _stats_text(stats)
     totals = _entry(summary, "SUMMARY")
-    text = row.get("MM ID0:Summary") or row.get("MM ID0")
-    if not isinstance(text, str) or not text or len(text) > 65536:
-        raise TelemetryError("Invalid telemetry stats")
 
     def field(key):
-        matches = re.findall(r"(?<![A-Za-z0-9_])" + re.escape(key) + r"\[([^\]]*)\]", text)
-        return matches[0].strip() if len(matches) == 1 else None
+        return _stats_field(text, key)
 
     def temperature(key, chip=False):
         value = _number(field(key), -40, 150)

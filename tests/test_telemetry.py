@@ -139,6 +139,19 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(thermal.mode_abbreviation(2, "q"), "Su")
         self.assertEqual(thermal.mode_name(None, "q"), "UNKNOWN")
 
+    def test_nano_mode_and_operating_state_are_distinct_and_model_specific(self):
+        for code, state in enumerate(("Initializing", "Working", "Standby", "Idle", "Fault")):
+            with self.subTest(state=state):
+                metrics = telemetry.nano3s_operating_metrics(responses(f"STATE[{code}] MODE[2] ITemp[29]")[1])
+                self.assertEqual(metrics, {"operating_state": state, "work_mode": "High", "inlet_temperature_c": 29})
+        self.assertEqual([thermal.mode_name(i, "nano3s") for i in range(3)], ["Low", "Medium", "High"])
+
+    def test_nano_missing_or_ambiguous_state_is_not_standby(self):
+        for stats in (None, responses("MODE[0] MODE[2] STATE[2] STATE[4] ITemp[-273]")[1],
+                      responses("WORKMODE[0] STATE[99]")[1], {"STATUS": [{"STATUS": "E"}]}):
+            with self.subTest(stats=stats):
+                self.assertTrue(all(value is None for value in telemetry.nano3s_operating_metrics(stats).values()))
+
 
 if __name__ == "__main__":
     unittest.main()
