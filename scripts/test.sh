@@ -14,6 +14,7 @@ test_modules=(
   tests.test_pool_management
   tests.test_guardian
   tests.test_nano3s_profile
+  tests.test_mujina_telemetry
 )
 
 if [[ $# -eq 0 ]]; then

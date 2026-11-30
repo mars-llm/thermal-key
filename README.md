@@ -114,6 +114,20 @@ Unavailable optional measurements are `null`; a failed required response exits
 with code 1. Each request has a configurable timeout and is sent once.
 This command does not change device settings.
 
+### Mujina telemetry (beta)
+
+`python3 mujina_telemetry.py` reads one JSON snapshot from Mujina's
+[`GET /api/v0/miner` endpoint](https://github.com/256foundation/mujina/blob/4444484cfba8fbd03cfb371b75a79a2c4ccc1611/docs/api.md)
+on localhost, port 7785. Override the port with
+`--port`, or use `--host` with a private IP only on a trusted network.
+Mujina's v0 API has no authentication; keep it off untrusted networks.
+
+The snapshot reports hash rate, uptime, pause state, submitted shares and
+per-board fan, temperature and power readings. Submitted shares aren't
+accepted shares, and missing readings are `null`. This client neither sends
+control commands nor reports pool URLs or board serial numbers. It exits
+with code 1 if there is no valid snapshot.
+
 ## Reliability and safety flags
 
 Use these global flags with any command:
