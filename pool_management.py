@@ -51,9 +51,12 @@ def _safe_acknowledgement(response):
             code = None
         message = message.casefold() if isinstance(message, str) else ""
         message = message.removeprefix("pool set error:").strip()
-        if any(word in message for word in (
+        if "username err" in message:
+            category = "authentication_username"
+        elif "userpass err" in message:
+            category = "authentication_password"
+        elif any(word in message for word in (
             "password", "auth", "credential", "permission", "denied", "login",
-            "username err", "userpass err",
         )):
             category = "authentication"
         elif any(word in message for word in (

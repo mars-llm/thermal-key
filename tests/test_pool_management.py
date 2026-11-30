@@ -173,7 +173,10 @@ class PoolManagementTests(unittest.TestCase):
         }), "status E, code 132, category authentication")
         self.assertEqual(pools._safe_acknowledgement({
             "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "Pool set error: username err"}],
-        }), "status E, code 132, category authentication")
+        }), "status E, code 132, category authentication_username")
+        self.assertEqual(pools._safe_acknowledgement({
+            "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "Pool set error: userpass err"}],
+        }), "status E, code 132, category authentication_password")
         self.assertEqual(pools._safe_acknowledgement({
             "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "invalid parameter"}],
         }), "status E, code 132, category parameter")
