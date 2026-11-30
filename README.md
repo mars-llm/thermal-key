@@ -136,6 +136,20 @@ Health requires valid readings for hashrate, reject rate, hardware errors, tempe
 
 Hashrate drift needs a baseline. `watch` shows `calibrating` while learning from at least three positive samples, then `tracking`. If a previously reported mode or level disappears, it shows `uncertain` and neither learns from nor compares that sample. Tracking resumes when the same settings return; a changed setting or detected reboot requires fresh samples. A single `status` reading does not assess drift.
 
+## Fleet Guardian
+
+```bash
+python3 guardian.py --host 192.0.2.10 --host 192.0.2.11
+```
+
+Guardian queries each Avalon miner without changing its settings. It prints a
+JSON line for each target at startup and when that target's state changes.
+Missing telemetry cannot produce an `OK` result, and a miner that stays
+unavailable does not generate repeated messages. Targets are numbered in input
+order; the output omits IP addresses and device identifiers.
+Use `--once` to take one reading per target; it exits with code 1 if any
+target has no current snapshot.
+
 ## Fleet workflows
 
 ```bash
