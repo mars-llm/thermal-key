@@ -44,11 +44,24 @@ def _safe_acknowledgement(response):
             continue
         state = status.get("STATUS")
         code = status.get("Code")
+        message = status.get("Msg")
         if state not in {"E", "W"}:
             state = "unknown"
         if type(code) is not int or not 0 <= code <= 65535:
             code = None
-        return f"status {state}" + (f", code {code}" if code is not None else "")
+        message = message.casefold() if isinstance(message, str) else ""
+        if any(word in message for word in ("password", "auth", "credential", "permission", "denied", "login")):
+            category = "authentication"
+        elif any(word in message for word in ("parameter", "argument", "format")):
+            category = "parameter"
+        elif any(word in message for word in ("unknown", "unsupported", "command")):
+            category = "command"
+        elif "pool" in message:
+            category = "pool"
+        else:
+            category = "unclassified"
+        result = f"status {state}" + (f", code {code}" if code is not None else "")
+        return f"{result}, category {category}"
     return None
 
 

@@ -164,8 +164,16 @@ class PoolManagementTests(unittest.TestCase):
         }
         with self.assertRaises(pools.PoolOperationError) as caught:
             controller.apply(pools.pool_credentials(self.credentials, "mini3"))
-        self.assertEqual(caught.exception.acknowledgement, "status E, code 14")
+        self.assertEqual(caught.exception.acknowledgement, "status E, code 14, category unclassified")
         self.assertNotIn("private response", str(caught.exception))
+
+    def test_rejected_pool_ack_classifies_message_without_echoing_it(self):
+        self.assertEqual(pools._safe_acknowledgement({
+            "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "password rejected"}],
+        }), "status E, code 132, category authentication")
+        self.assertEqual(pools._safe_acknowledgement({
+            "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "invalid parameter"}],
+        }), "status E, code 132, category parameter")
 
     def test_canaan_preflight_error_identifies_safe_checkpoint(self):
         coordinator = SimpleNamespace(settings={"host": "miner.invalid", "port": 4028,
