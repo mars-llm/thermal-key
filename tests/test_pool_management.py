@@ -152,6 +152,19 @@ class PoolManagementTests(unittest.TestCase):
         self.assertNotIn("wallet", str(caught.exception))
         self.assertNotIn("local-secret", str(caught.exception))
 
+    def test_canaan_preflight_error_identifies_safe_checkpoint(self):
+        coordinator = SimpleNamespace(settings={"host": "miner.invalid", "port": 4028,
+                                                "timeout": 1}, gate_status=lambda: "Powered off")
+        controller = pools.CanaanPoolController(coordinator, {
+            "model": "Avalon Q", "worker": "avalonq", "web_username": "admin",
+            "web_password": "local-secret",
+        })
+        with patch.object(controller.miner, "cmd") as send:
+            with self.assertRaises(pools.PoolOperationError) as caught:
+                controller.preflight()
+        self.assertEqual(caught.exception.step, "power/monitor gate")
+        send.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -228,20 +228,27 @@ class CanaanPoolController:
     def preflight(self):
         validate_miner_settings(self.settings)
         if self.coordinator.gate_status() is not None:
-            raise TelemetryError("Miner is not powered and monitored")
-        version = self.miner.cmd("version")
+            raise PoolOperationError("power/monitor gate")
+        try:
+            version = self.miner.cmd("version")
+        except (TelemetryError, OSError, ValueError) as error:
+            raise PoolOperationError("version request", error) from None
         if not isinstance(version, dict) or not _valid_response_status(version, required=True):
-            raise TelemetryError("Miner identity could not be verified")
+            raise PoolOperationError("version acknowledgement")
         rows = version.get("VERSION")
         if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
-            raise TelemetryError("Miner identity response is invalid")
+            raise PoolOperationError("version identity fields")
         product = rows[0].get("PROD") or rows[0].get("MODEL")
         expected_model = self.settings.get("model")
         if (not isinstance(expected_model, str)
                 or device_key_from_product(product) != device_key_from_product(expected_model)):
-            raise TelemetryError("Miner model does not match its configured model")
-        if set(self.read_slots()) != {0, 1, 2}:
-            raise TelemetryError("Miner must report exactly three indexed pool slots")
+            raise PoolOperationError("configured model identity")
+        try:
+            slot_indexes = set(self.read_slots())
+        except (TelemetryError, OSError, ValueError) as error:
+            raise PoolOperationError("pool slot preflight", error) from None
+        if slot_indexes != {0, 1, 2}:
+            raise PoolOperationError("exactly three pool slots")
 
     def read_slots(self):
         response = self.miner.cmd("pools")
