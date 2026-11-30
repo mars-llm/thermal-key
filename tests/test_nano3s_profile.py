@@ -13,6 +13,7 @@ class Nano3SProfileTests(unittest.TestCase):
         self.version = {"PROD": "Avalon Nano3s", "LVERSION": "synthetic"}
         self.stats = "ADJ[1]"
         self.reported_mode = 1
+        self.compact_stats = "MODE[1] STATE[1]"
         self.ack = "ASC 0 set OK"
         transport = SimpleNamespace(cmd=self.command, ascset=self.ascset, submit_command=self.submit)
         with patch.object(nano3s_profile, "Miner", return_value=transport) as miner:
@@ -21,6 +22,8 @@ class Nano3SProfileTests(unittest.TestCase):
 
     def command(self, name):
         self.calls.append(name)
+        if name == "litestats":
+            return {"STATUS": [{"STATUS": "S"}], "STATS": [{"MM ID0": self.compact_stats}]}
         return {"STATUS": [{"STATUS": "S"}], "VERSION": [self.version],
                 "STATS": [{"ID": "host"}, {"MM ID0": self.stats}]}
 
@@ -123,3 +126,20 @@ class Nano3SProfileTests(unittest.TestCase):
         self.assertEqual(caught.exception.outcome, CommandOutcome.NOT_SENT)
         self.assertEqual(caught.exception.phase, "caller gate")
         self.assertEqual(self.calls, ["version", "stats"])
+
+    def test_regulation_uses_hotspot_not_room_average_or_fan_target(self):
+        self.stats = "ADJ[1] ITemp[27] TAvg[89] TMax[95] TarT[90]"
+        sample = self.client.read_regulation_sample()
+        self.assertTrue(sample.active)
+        self.assertEqual(sample.mode, 1)
+        self.assertEqual(sample.asic_max_temperature_c, 95)
+        for self.stats in ("TAvg[90]", "TMax[-273]", "TMax[95] TMax[70]"):
+            self.assertIsNone(self.client.read_regulation_sample().asic_max_temperature_c)
+
+    def test_regulated_write_rechecks_operating_state_before_sending(self):
+        self.compact_stats = "MODE[1] STATE[2]"
+        with self.assertRaises(nano3s_profile.ProfileWriteError) as caught:
+            self.client.write_mode(0, accept_sample=lambda sample: sample.active)
+        self.assertEqual(caught.exception.outcome, CommandOutcome.NOT_SENT)
+        self.assertEqual(caught.exception.phase, "regulation preflight")
+        self.assertEqual(self.calls, ["version", "stats", "litestats"])
