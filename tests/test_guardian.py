@@ -6,7 +6,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from guardian import GuardianMiner, TargetMonitor, main
+from guardian import GuardianMiner, GuardianMonitor, TargetMonitor, main
 from thermal import CommandOutcome, CommandResult
 
 
@@ -17,7 +17,82 @@ def current(**overrides):
     return "current", "mini3", {**stats, **overrides}
 
 
+def q_snapshot(second, **overrides):
+    return {
+        "schema_version": 1, "model": "Avalon Q", "observed_at": f"2026-01-01T00:00:{second:02d}Z",
+        "metrics": {"hashrate_th_s": 50, "uptime_minutes": 10, "work_mode": "Standard",
+                    "asic_max_temperature_c": 70, "fan_error": 0, "hardware_errors": 0,
+                    "accepted_shares": 100, "rejected_shares": 0,
+                    **{f"fan_{index}_rpm": 2000 for index in range(1, 5)}, **overrides},
+    }
+
+
 class GuardianTests(unittest.TestCase):
+    def test_readonly_consumer_uses_existing_q_telemetry_without_network(self):
+        monitor = GuardianMonitor("unit_q")
+        with patch("thermal.socket.socket") as socket:
+            first = monitor.observe_telemetry(q_snapshot(1))
+            self.assertIsNone(monitor.observe_telemetry(q_snapshot(2)))
+            socket.assert_not_called()
+        state = monitor.snapshot()
+        self.assertEqual(first["target"], "unit_q")
+        self.assertEqual(state["availability"], "current")
+        self.assertEqual(state["health"], "UNKNOWN")
+        self.assertEqual(state["observed_at"], "2026-01-01T00:00:02+00:00")
+        self.assertEqual(state["missing_metrics"], ["latency", "network_failures", "rssi"])
+        self.assertEqual(state["issues"], [])
+        state["missing_metrics"].clear()
+        self.assertIn("network_failures", monitor.snapshot()["missing_metrics"])
+
+    def test_duplicate_or_older_q_snapshot_cannot_train_or_reanimate(self):
+        monitor = GuardianMonitor(1)
+        first = q_snapshot(3)
+        monitor.observe_telemetry(first)
+        for sample in (first, q_snapshot(2), first):
+            self.assertIsNone(monitor.observe_telemetry(sample))
+        self.assertEqual(list(monitor.health.samples), [50])
+        paused = monitor.observe("paused", "q")
+        self.assertEqual(paused["previous_availability"], "current")
+        self.assertIsNone(paused["observed_at"])
+        self.assertEqual(paused["issues"], [])
+        self.assertIsNone(monitor.observe("paused", "q"))
+        self.assertIsNone(monitor.observe_telemetry(first))
+        self.assertEqual(monitor.snapshot()["availability"], "paused")
+        current_event = monitor.observe_telemetry(q_snapshot(4))
+        self.assertEqual(current_event["baseline_state"], "calibrating")
+        self.assertEqual(list(monitor.health.samples), [50])
+
+    def test_q_consumer_preserves_real_warning_and_relearns_after_mode_switch(self):
+        monitor = GuardianMonitor(1)
+        for second in range(1, 5):
+            monitor.observe_telemetry(q_snapshot(second))
+        self.assertEqual(monitor.snapshot()["baseline_state"], "tracking")
+        next_event = monitor.observe_telemetry(q_snapshot(5, hashrate_th_s=10, work_mode="Eco",
+                                                        rejected_shares=10))
+        self.assertEqual(next_event["baseline_state"], "calibrating")
+        self.assertEqual(next_event["issues"], [{"code": "reject_rate", "severity": "warning"}])
+
+    def test_bad_telemetry_envelope_does_not_change_monitor(self):
+        monitor = GuardianMonitor(1)
+        for sample in ({**q_snapshot(1), "schema_version": True}, {**q_snapshot(1), "schema_version": 2},
+                       {**q_snapshot(1), "observed_at": "2026-01-01T00:00:01"},
+                       {**q_snapshot(1), "observed_at": "2099-01-01T00:00:01Z"}):
+            with self.subTest(sample=sample), self.assertRaises(ValueError):
+                monitor.observe_telemetry(sample)
+        self.assertEqual(monitor.snapshot()["availability"], "unavailable")
+        event = monitor.observe_telemetry({**q_snapshot(1), "model": "opaque device label"})
+        self.assertEqual(event["availability"], "unsupported")
+        self.assertIsNone(event["model"])
+
+    def test_malformed_metrics_do_not_count_as_observations(self):
+        monitor = GuardianMonitor(1)
+        observed = monitor.observe_telemetry(q_snapshot(1, hashrate_th_s=True, work_mode=[],
+                                                       asic_max_temperature_c=0, fan_error=True))
+        self.assertEqual(observed["health"], "UNKNOWN")
+        self.assertTrue({"hashrate", "temperature", "fan_error", "baseline_context"}
+                        <= set(observed["missing_metrics"]))
+        self.assertEqual(observed["issues"], [])
+
     def test_outage_reports_once_and_recovery_recalibrates(self):
         outage = ("unavailable", None, None)
         samples = iter([current()] * 4 + [outage, outage, current(hashrate=2, uptime=101)])

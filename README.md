@@ -150,6 +150,15 @@ order; the output omits IP addresses and device identifiers.
 Use `--once` to take one reading per target; it exits with code 1 if any
 target has no current snapshot.
 
+Python integrations can keep one `GuardianMonitor` per target. Pass an existing
+Avalon Q snapshot to `observe_telemetry(snapshot)`, or pass a
+`GuardianMiner.read_snapshot()` result to `observe(*reading)`. Neither monitor
+method makes a device request. Use `observe("paused")` when polling is disabled
+and `observe("unavailable")` after a failed read. `snapshot()` returns the latest
+state even if there has been no transition; check its `observed_at` for freshness.
+Health can be `UNKNOWN` while the miner is reachable. The Q snapshot, for example,
+does not include Wi-Fi signal, pool latency, or network failure counts.
+
 ## Fleet workflows
 
 ```bash
