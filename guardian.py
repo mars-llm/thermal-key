@@ -82,6 +82,8 @@ class GuardianState:
     baseline: str = ""
     issues: tuple = ()
     missing: tuple = ()
+    unassessed: tuple = ()
+    assessment_scope: str = ""
 
 
 class GuardianMonitor:
@@ -128,11 +130,12 @@ class GuardianMonitor:
             # Legacy providers may still supply a sum of Q NETFAIL slots.
             safe_stats = {**stats, "net_failures_total": None} if model == "q" else stats
             self._diagnostics = summarize_firmware_diagnostics(safe_stats)
-            health = self.health.evaluate(safe_stats)
+            health = self.health.evaluate(safe_stats, device_key=model)
             state = GuardianState(
                 "current", model, health["status"], health["baseline_state"],
                 tuple(sorted((issue["code"], issue["severity"]) for issue in health["issues"])),
                 tuple(sorted(health["missing_metrics"])),
+                tuple(sorted(health["unassessed_metrics"])), health["assessment_scope"],
             )
         if state == self.state:
             return None
@@ -200,7 +203,10 @@ class GuardianMonitor:
             "netfail_format": netfail_format if netfail_format in ("unverified", "malformed") else "missing",
             "pf_count": _integer(diagnostics.get("reported_pf_count"), maximum=0xFFFFFFFF),
             "fan_rpms": [_integer(metrics.get(f"fan_{index}_rpm"), maximum=30000) for index in range(1, 5)],
+            "fan_pct": _number(metrics.get("fan_speed_percent"), maximum=100),
             "fan_error": _integer(metrics.get("fan_error"), maximum=65535),
+            "rssi": _integer(metrics.get("wifi_rssi_dbm"), minimum=-127, maximum=-1),
+            "ping_ms": _integer(metrics.get("pool_latency_ms"), minimum=1, maximum=65535),
             "hw_errors": _integer(metrics.get("hardware_errors")),
             # These are lifetime pool share counts, not interval rates.
             "reject_rate": _extract_reject_rate({"Accepted": _integer(metrics.get("accepted_shares")),
@@ -216,6 +222,7 @@ class GuardianMonitor:
             "availability": state.availability, "model": state.model or None, "health": state.health,
             "observed_at": self._last_observed.isoformat() if state.availability == "current" else None,
             "baseline_state": state.baseline or None, "missing_metrics": list(state.missing),
+            "unassessed_metrics": list(state.unassessed), "assessment_scope": state.assessment_scope or None,
             "issues": [{"code": code, "severity": level} for code, level in state.issues],
             "diagnostics": dict(self._diagnostics) if self._diagnostics is not None else None,
         }

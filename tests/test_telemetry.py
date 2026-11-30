@@ -77,6 +77,16 @@ class TelemetryTests(unittest.TestCase):
         self.assertIsNone(metrics["work_mode"])
         self.assertIsNone(metrics["inlet_temperature_c"])
 
+    def test_q_network_measurements_are_bounded_and_never_inferred(self):
+        good = telemetry.normalize_snapshot(*responses("RSSI[-62] PING[210]"))["metrics"]
+        self.assertEqual((good["wifi_rssi_dbm"], good["pool_latency_ms"]), (-62, 210))
+        for stats in ("RSSI[0] PING[0]", "RSSI[-500] PING[999999]",
+                      "RSSI[-62] RSSI[-65] PING[210] PING[220]", "RSSI[bad-62] PING[210ms]"):
+            with self.subTest(stats=stats):
+                invalid = telemetry.normalize_snapshot(*responses(stats))["metrics"]
+                self.assertIsNone(invalid["wifi_rssi_dbm"])
+                self.assertIsNone(invalid["pool_latency_ms"])
+
     def test_q_diagnostics_do_not_present_unknown_firmware_fields_as_counters(self):
         result = telemetry.normalize_snapshot(*responses(
             "TAvg[65] TMax[72] TarT[65] PFCnt[20] NETFAIL[1700000110 1700000120 0 0]"

@@ -71,6 +71,14 @@ HARDWARE_ERRORS_CRITICAL_COUNT = 10
 MINIMUM_OK_HEALTH_SCORE = 90
 MINIMUM_NONCRITICAL_HEALTH_SCORE = 60
 
+# These models can assess operational health without claiming Wi-Fi or a
+# cumulative network-failure counter is available. Mini 3 lacks a fan error bit.
+OPERATIONAL_HEALTH_OPTIONAL = {
+    "q": frozenset({"rssi", "network_failures"}),
+    "mini3": frozenset({"rssi", "network_failures", "fan_error"}),
+}
+OPERATIONAL_FAN_COUNTS = {"q": 4, "mini3": 1}
+
 HEALTH_SCORE_PENALTIES = {
     "reject_rate": {"warning": 15, "critical": 35},
     "hardware_errors": {"warning": 10, "critical": 20},
@@ -512,15 +520,24 @@ def parse_mm_id0(mm: str, temp_keys: Optional[List[str]] = None, *, device_key: 
     temp_board_inlet = select_temp(["HBITemp"])
     temp_board_outlet = select_temp(["HBOTemp"])
     fan_rpms = []
+
+    def fan_reading(key: str, maximum: int, percent: bool = False) -> Optional[int]:
+        matches = re.findall(r"(?<![A-Za-z0-9_])" + re.escape(key) + r"\[([^\]]*)\]", mm)
+        if len(matches) != 1:
+            return None
+        text = matches[0].strip()
+        if percent and text.endswith("%"):
+            text = text[:-1].rstrip()
+        value = int(text) if re.fullmatch(r"[0-9]{1,5}", text) else None
+        return value if value is not None and value <= maximum else None
+
     for index in range(1, 5):
-        rpm = parse_int(get_field(f"Fan{index}"))
-        if rpm is not None and rpm >= 0:
+        rpm = fan_reading(f"Fan{index}", 30000)
+        if rpm is not None:
             fan_rpms.append(rpm)
     fan_rpm = fan_rpms[0] if fan_rpms else None
-    fan_pct = parse_int(get_field("FanR"))
-    if fan_pct is not None and not 0 <= fan_pct <= 100:
-        fan_pct = None
-    fan_error = parse_int(get_field("FanErr"))
+    fan_pct = fan_reading("FanR", 100, percent=True)
+    fan_error = fan_reading("FanErr", 65535)
 
     rssi = parse_int(get_field("RSSI"))
     ping_ms = parse_int(get_field("PING"))
@@ -571,10 +588,12 @@ def parse_mm_id0(mm: str, temp_keys: Optional[List[str]] = None, *, device_key: 
     }
 
 
-def evaluate_health(stats: Dict, baseline_hashrate: Optional[float] = None) -> Dict[str, Any]:
-    """Score a normalized stats snapshot and explain detected health risks."""
+def evaluate_health(stats: Dict, baseline_hashrate: Optional[float] = None, *,
+                    device_key: Optional[str] = None) -> Dict[str, Any]:
+    """Assess a sample; require full coverage unless a known model has an operational scope."""
     score = 100
     issues: List[Dict[str, str]] = []
+    optional_metrics = set(OPERATIONAL_HEALTH_OPTIONAL.get(device_key, ()))
 
     def add_issue(code: str, severity: str, message: str):
         nonlocal score
@@ -650,7 +669,16 @@ def evaluate_health(stats: Dict, baseline_hashrate: Optional[float] = None) -> D
         for rpm in (_to_int(value, None) for value in raw_fan_rpms)
         if rpm is not None and rpm >= 0
     ]
-    if len(fan_rpms) >= 2 and max(fan_rpms) > 0:
+    fan_demand = _to_float(stats.get("fan_pct"), None)
+    expected_fans = OPERATIONAL_FAN_COUNTS.get(device_key)
+    fan_sample_complete = bool(fan_rpms) and len(fan_rpms) == len(raw_fan_rpms) and (
+        expected_fans is None or len(fan_rpms) == expected_fans
+    )
+    stalled_under_demand = (expected_fans is not None and fan_sample_complete
+                            and fan_demand is not None and 0 < fan_demand <= 100 and 0 in fan_rpms)
+    if stalled_under_demand:
+        add_issue("fan_stopped", "critical", "one or more fans report 0 RPM while driven")
+    elif len(fan_rpms) >= 2 and max(fan_rpms) > 0:
         if min(fan_rpms) == 0:
             add_issue("fan_stopped", "critical", "one or more fans report 0 RPM")
         else:
@@ -661,8 +689,14 @@ def evaluate_health(stats: Dict, baseline_hashrate: Optional[float] = None) -> D
                     "warning",
                     f"fan RPMs differ by {fan_spread * 100:.0f}%",
                 )
+    if (device_key == "mini3" and stats.get("workmode") == 2 and fan_demand == 0
+            and fan_sample_complete and max(fan_rpms) == 0):
+        # No cooling was requested in Night mode. This is not a fan function test.
+        optional_metrics.add("fan_rpms")
 
     rssi = _to_int(stats.get("rssi"), None)
+    if rssi is not None and not -127 <= rssi <= (-1 if optional_metrics else 0):
+        rssi = None
     if rssi is not None:
         if rssi <= RSSI_CRITICAL_DBM:
             add_issue("rssi", "critical", f"Wi-Fi RSSI is weak at {rssi} dBm")
@@ -670,6 +704,8 @@ def evaluate_health(stats: Dict, baseline_hashrate: Optional[float] = None) -> D
             add_issue("rssi", "warning", f"Wi-Fi RSSI is low at {rssi} dBm")
 
     ping_ms = _to_int(stats.get("ping_ms"), None)
+    if optional_metrics and ping_ms == 0:
+        ping_ms = None  # Zero does not establish a current pool latency on these models.
     if ping_ms is not None:
         if ping_ms >= POOL_LATENCY_CRITICAL_MS:
             add_issue("latency", "critical", f"pool latency is {ping_ms} ms")
@@ -684,19 +720,20 @@ def evaluate_health(stats: Dict, baseline_hashrate: Optional[float] = None) -> D
             add_issue("network_failures", "warning", f"{net_failures} network failures recorded")
 
     missing_metrics = []
+    unassessed_metrics = []
     for name, available in (
         ("hashrate", current_hashrate is not None),
         ("reject_rate", reject_rate is not None),
         ("hardware_errors", hw_errors is not None and hw_errors >= 0),
         ("temperature", observed_temp is not None),
-        ("fan_rpms", bool(fan_rpms) and len(fan_rpms) == len(raw_fan_rpms) and max(fan_rpms) > 0),
+        ("fan_rpms", fan_sample_complete and (max(fan_rpms) > 0 or stalled_under_demand)),
         ("fan_error", fan_error is not None and fan_error >= 0),
         ("rssi", rssi is not None and -127 <= rssi <= 0),
         ("latency", ping_ms is not None and ping_ms >= 0),
         ("network_failures", net_failures is not None and net_failures >= 0),
     ):
         if not available:
-            missing_metrics.append(name)
+            (unassessed_metrics if name in optional_metrics else missing_metrics).append(name)
 
     has_critical = any(issue["severity"] == "critical" for issue in issues)
     if has_critical or score < MINIMUM_NONCRITICAL_HEALTH_SCORE:
@@ -709,10 +746,12 @@ def evaluate_health(stats: Dict, baseline_hashrate: Optional[float] = None) -> D
         status = "OK"
 
     return {
-        "score": None if missing_metrics else score,
+        "score": None if missing_metrics or unassessed_metrics else score,
         "status": status,
         "issues": issues,
         "missing_metrics": missing_metrics,
+        "unassessed_metrics": unassessed_metrics,
+        "assessment_scope": "operational" if device_key in OPERATIONAL_HEALTH_OPTIONAL else "full",
         "baseline_hashrate": baseline_hashrate,
         "hashrate_drop_pct": hashrate_drop_pct,
         "thermal_headroom": None,  # Legacy field; the firmware setpoint is not a safety limit.
@@ -745,7 +784,7 @@ class HealthTracker:
         self.last_uptime: Optional[int] = None
         self.state = BaselineState.CALIBRATING
 
-    def evaluate(self, stats: Dict) -> Dict[str, Any]:
+    def evaluate(self, stats: Dict, *, device_key: Optional[str] = None) -> Dict[str, Any]:
         mode_signature = (stats.get("workmode"), stats.get("worklevel"))
         uptime = _to_int(stats.get("uptime"), None)
         restarted = uptime is not None and self.last_uptime is not None and uptime < self.last_uptime
@@ -774,7 +813,7 @@ class HealthTracker:
             )
         ):
             self.state = BaselineState.UNCERTAIN
-            health = evaluate_health(stats)
+            health = evaluate_health(stats, device_key=device_key)
             health["baseline_state"] = self.state.value
             health["missing_metrics"].append("baseline_context")
             health["score"] = None
@@ -788,7 +827,7 @@ class HealthTracker:
                 self.baseline_hashrate = candidate
 
         self.state = BaselineState.TRACKING if self.baseline_hashrate is not None else BaselineState.CALIBRATING
-        health = evaluate_health(stats, baseline_hashrate=self.baseline_hashrate)
+        health = evaluate_health(stats, baseline_hashrate=self.baseline_hashrate, device_key=device_key)
         health["baseline_state"] = self.state.value
         current_hashrate = _to_float(stats.get("hashrate"), None)
         if current_hashrate is not None and current_hashrate > 0:
@@ -816,6 +855,8 @@ def append_health_event(
             "health_status": health["status"],
             "health_score": health["score"],
             "missing_metrics": health["missing_metrics"],
+            "unassessed_metrics": health["unassessed_metrics"],
+            "assessment_scope": health["assessment_scope"],
             "issue_codes": [issue["code"] for issue in health["issues"]],
             "baseline_hashrate": health.get("baseline_hashrate"),
             **({"baseline_state": health["baseline_state"]} if "baseline_state" in health else {}),
@@ -1262,7 +1303,7 @@ def do_status(m: Miner, args, compact: bool = False):
     prod = ver.get("PROD") or ver.get("MODEL") or ver.get("Model")
     device_key = device_key_from_product(prod)
     stats = m.parse_stats(device_key, version_entry=ver)
-    health = evaluate_health(stats) if stats else None
+    health = evaluate_health(stats, device_key=device_key) if stats else None
     if health:
         append_health_event(
             getattr(args, "log_jsonl", None) or getattr(m, "log_jsonl", None),
@@ -1366,11 +1407,13 @@ def do_status(m: Miner, args, compact: bool = False):
             print(f"  Network    {', '.join(network_parts)}")
 
         if health:
-            print(f"  Health     {fmt_unknown(health['score'])}/100 {health['status']}")
+            print(f"  Health     {fmt_unknown(health['score'])}/100 {health['status']} ({health['assessment_scope']})")
             for issue in health["issues"]:
                 print(f"             - {issue['message']}")
             if health["missing_metrics"]:
                 print(f"             - missing: {', '.join(health['missing_metrics'])}")
+            if health["unassessed_metrics"]:
+                print(f"             - not assessed: {', '.join(health['unassessed_metrics'])}")
     print()
     return bool(stats)
 
@@ -1418,7 +1461,7 @@ def do_watch(m: Miner, args):
 
             stats = m.parse_stats(device_key, version_entry=version_entry)
             if stats:
-                health = health_tracker.evaluate(stats)
+                health = health_tracker.evaluate(stats, device_key=device_key)
                 append_health_event(
                     getattr(args, "log_jsonl", None) or getattr(m, "log_jsonl", None),
                     m.host,
@@ -2008,7 +2051,7 @@ def run_cli(args, parser, *, resolve_password=None):
         dev = device_short_name(prod)
         stats = m.parse_stats(device_key_from_product(prod), version_entry=version_entry)
         if stats:
-            health = evaluate_health(stats)
+            health = evaluate_health(stats, device_key=device_key_from_product(prod))
             append_health_event(args.log_jsonl, host, "status", health, stats)
             mode = mode_abbreviation(stats['workmode'], device_key_from_product(prod))
             hashrate = fmt_unknown(stats.get("hashrate"), "6.1f", "   UNK")

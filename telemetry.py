@@ -106,6 +106,8 @@ def normalize_snapshot(version, stats, summary):
         "asic_max_temperature_c": temperature("TMax", chip=True),
         "fan_speed_percent": _number((field("FanR") or "").rstrip("%"), maximum=100),
         "fan_error": _integer(field("FanErr"), maximum=65535),
+        "wifi_rssi_dbm": _integer(field("RSSI"), minimum=-127, maximum=-1),
+        "pool_latency_ms": _integer(field("PING"), minimum=1, maximum=65535),
         "work_mode": mode_name(mode, "q") if mode is not None else None,
         "operating_state": {0: "Initializing", 1: "Working", 2: "Standby", 3: "Fault"}.get(state),
         "accepted_shares": _integer(totals.get("Accepted")),

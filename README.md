@@ -114,7 +114,8 @@ Existing script entry points and Python imports remain supported.
 `thermal-key telemetry --backend avalon-q --host IP` reads one Avalon Q snapshot using
 `version`, `litestats`, and `summary`. The JSON schema includes firmware/API
 versions, hash rate in TH/s, uptime in minutes, work mode, operating state,
-temperatures, four fan speeds, fan percentage, and share/error counters.
+temperatures, four fan speeds, fan percentage, Wi-Fi signal, pool latency,
+and share/error counters.
 Unavailable optional measurements are `null`; a failed required response exits
 with code 1. Each request has a configurable timeout and is sent once.
 This command does not change device settings.
@@ -153,7 +154,16 @@ Repeated host entries are executed only once.
 Exit code `1` means at least one target failed, was skipped by preflight, or returned no status metrics.
 Health warnings alone do not change the exit code.
 
-Health requires valid readings for hashrate, reject rate, hardware errors, temperature, fan RPM and error status, Wi-Fi signal, pool latency, and network failures. Missing or invalid readings produce an `UNKNOWN` status unless an observed warning or critical condition takes precedence. In either case, an incomplete assessment has no numeric score. `status` lists missing signals; health JSONL events include `missing_metrics` and a null `health_score`. Devices that do not expose every signal may therefore remain `UNKNOWN` even while mining normally.
+On Avalon Q and Mini 3, `OK` refers to the operational checks: hashrate,
+reject rate, hardware errors, temperature, cooling and pool latency. Missing
+required readings give `UNKNOWN` unless a warning or critical condition is
+already observed. Unavailable Wi-Fi signal and unverified network failure
+counts remain unassessed, not healthy measurements. The Mini 3 does not need
+a separate fan-error field. In Night mode, 0 RPM at a reported 0% drive is
+not itself a fault, but does not verify the fan. A stopped fan under nonzero
+drive is critical. Health JSONL and Guardian expose `assessment_scope`,
+`missing_metrics`, and `unassessed_metrics`; there is no numeric score when
+any check is missing or unassessed.
 
 Hashrate drift needs a baseline. `watch` shows `calibrating` while learning from at least three positive samples, then `tracking`. If a previously reported mode or level disappears, it shows `uncertain` and neither learns from nor compares that sample. Tracking resumes when the same settings return; a changed setting or detected reboot requires fresh samples. A single `status` reading does not assess drift.
 
@@ -177,8 +187,9 @@ Avalon Q snapshot to `observe_telemetry(snapshot)`, or pass a
 method makes a device request. Use `observe("paused")` when polling is disabled
 and `observe("unavailable")` after a failed read. `snapshot()` returns the latest
 state even if there has been no transition; check its `observed_at` for freshness.
-Health can be `UNKNOWN` while the miner is reachable. The Q snapshot, for example,
-does not include Wi-Fi signal, pool latency, or network failure counts.
+Health can be `UNKNOWN` while the miner is reachable if an operational
+measurement is missing. Alerts should not be cleared using a missing or
+unassessed signal.
 Async consumers should pass the request's UTC start time as `started_at`.
 This lets Guardian reject work that started before the target went unavailable
 or was paused. `guardian.ISSUE_METRICS` maps issue codes to the corresponding

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from guardian import ISSUE_METRICS, GuardianMiner, GuardianMonitor, TargetMonitor, main
-from thermal import HEALTH_SCORE_PENALTIES, CommandOutcome, CommandResult
+from thermal import HEALTH_SCORE_PENALTIES, CommandOutcome, CommandResult, evaluate_health
 
 
 def current(**overrides):
@@ -40,10 +40,12 @@ class GuardianTests(unittest.TestCase):
         self.assertEqual(state["availability"], "current")
         self.assertEqual(state["health"], "UNKNOWN")
         self.assertEqual(state["observed_at"], "2026-01-01T00:00:02+00:00")
-        self.assertEqual(state["missing_metrics"], ["latency", "network_failures", "rssi"])
+        self.assertEqual(state["missing_metrics"], ["latency"])
+        self.assertEqual(state["unassessed_metrics"], ["network_failures", "rssi"])
+        self.assertEqual(state["assessment_scope"], "operational")
         self.assertEqual(state["issues"], [])
         state["missing_metrics"].clear()
-        self.assertIn("network_failures", monitor.snapshot()["missing_metrics"])
+        self.assertIn("latency", monitor.snapshot()["missing_metrics"])
 
     def test_duplicate_or_older_q_snapshot_cannot_train_or_reanimate(self):
         now = datetime(2026, 1, 1, 0, 0, 3, 500000, tzinfo=timezone.utc)
@@ -109,10 +111,12 @@ class GuardianTests(unittest.TestCase):
 
     def test_guardian_does_not_promote_unverified_counter_or_temperature_target(self):
         monitor = GuardianMonitor(1)
-        _, _, stats = current(temp=65, temp_max=72, target_temp=65, net_failures_total=7_000_000_000)
+        _, _, stats = current(temp=65, temp_max=72, target_temp=65, net_failures_total=7_000_000_000,
+                              fan_rpms=[2000] * 4)
         event = monitor.observe("current", "q", stats)
-        self.assertEqual(event["health"], "UNKNOWN")
-        self.assertEqual(event["missing_metrics"], ["network_failures"])
+        self.assertEqual(event["health"], "OK")
+        self.assertEqual(event["missing_metrics"], [])
+        self.assertEqual(event["unassessed_metrics"], ["network_failures"])
         self.assertEqual(event["issues"], [])
         for model, temp, expected in (("nano3s", 96, "WARN"), ("q", 101, "CRITICAL")):
             with self.subTest(model=model):
@@ -134,7 +138,7 @@ class GuardianTests(unittest.TestCase):
         self.assertEqual(first["issues"], [])
         self.assertEqual(first["diagnostics"]["target_temperature_reference"], "unverified")
         self.assertEqual(first["diagnostics"]["reported_pf_count"], 50)
-        self.assertIn("network_failures", first["missing_metrics"])
+        self.assertIn("network_failures", first["unassessed_metrics"])
         newer = {**q_snapshot(2), "diagnostics": {**snapshot["diagnostics"], "reported_pf_count": 51}}
         self.assertIsNone(monitor.observe_telemetry(newer))
         self.assertEqual(monitor.snapshot()["diagnostics"]["reported_pf_count"], 51)
@@ -149,6 +153,48 @@ class GuardianTests(unittest.TestCase):
                                                         rejected_shares=10))
         self.assertEqual(next_event["baseline_state"], "calibrating")
         self.assertEqual(next_event["issues"], [{"code": "reject_rate", "severity": "warning"}])
+
+    def test_q_passes_through_pool_latency_and_wifi_to_operational_health(self):
+        monitor = GuardianMonitor(1)
+        first = monitor.observe_telemetry(q_snapshot(1, pool_latency_ms=210, wifi_rssi_dbm=-62))
+        self.assertEqual(first["health"], "OK")
+        self.assertEqual(first["unassessed_metrics"], ["network_failures"])
+        self.assertFalse(first["missing_metrics"])
+        next_event = monitor.observe_telemetry(q_snapshot(2, pool_latency_ms=1200, wifi_rssi_dbm=-76))
+        self.assertEqual(next_event["health"], "CRITICAL")
+        self.assertEqual({issue["code"] for issue in next_event["issues"]}, {"latency", "rssi"})
+        no_fan = monitor.observe_telemetry(q_snapshot(3, pool_latency_ms=210, fan_1_rpm=None))
+        self.assertEqual(no_fan["health"], "UNKNOWN")
+        self.assertIn("fan_rpms", no_fan["missing_metrics"])
+
+    def test_mini3_distinguishes_parked_missing_and_stalled_fan(self):
+        _, _, stats = current(workmode=2, fan_rpms=[0], fan_pct=0, fan_error=None, rssi=None,
+                              net_failures_total=None)
+        for overrides, expected, missing in (
+            ({}, "OK", []),
+            ({"workmode": 1}, "UNKNOWN", ["fan_rpms"]),
+            ({"fan_rpms": []}, "UNKNOWN", ["fan_rpms"]),
+            ({"fan_pct": None}, "UNKNOWN", ["fan_rpms"]),
+            ({"fan_pct": 40}, "CRITICAL", []),
+        ):
+            with self.subTest(overrides=overrides):
+                result = GuardianMonitor(1).observe("current", "mini3", {**stats, **overrides})
+                self.assertEqual(result["health"], expected)
+                self.assertEqual(result["missing_metrics"], missing)
+                self.assertIn("fan_error", result["unassessed_metrics"])
+                if expected == "OK":
+                    self.assertIn("fan_rpms", result["unassessed_metrics"])
+                if expected == "CRITICAL":
+                    self.assertIn({"code": "fan_stopped", "severity": "critical"}, result["issues"])
+
+    def test_scoped_ok_never_turns_partial_coverage_into_a_perfect_score(self):
+        _, _, stats = current(workmode=2, fan_rpms=[0], fan_pct=0, fan_error=None, rssi=None,
+                              net_failures_total=None)
+        scoped = evaluate_health(stats, device_key="mini3")
+        self.assertEqual(scoped["status"], "OK")
+        self.assertEqual(scoped["assessment_scope"], "operational")
+        self.assertIsNone(scoped["score"])
+        self.assertEqual(evaluate_health(stats)["status"], "UNKNOWN")
 
     def test_bad_telemetry_envelope_does_not_change_monitor(self):
         monitor = GuardianMonitor(1)
