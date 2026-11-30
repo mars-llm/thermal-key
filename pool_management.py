@@ -29,17 +29,38 @@ class PoolPlanError(TelemetryError):
         self.target = target
         self.step = getattr(error, "step", None)
         self.cause_type = getattr(error, "cause_type", type(error).__name__)
+        self.acknowledgement = getattr(error, "acknowledgement", None)
         detail = f" ({self.step})" if self.step else ""
-        super().__init__(f"Pool plan failed during {phase}{detail} for {target} ({self.cause_type})")
+        ack = f" [{self.acknowledgement}]" if self.acknowledgement else ""
+        super().__init__(f"Pool plan failed during {phase}{detail} for {target} ({self.cause_type}){ack}")
+
+
+def _safe_acknowledgement(response):
+    statuses = response.get("STATUS") if isinstance(response, dict) else None
+    if not isinstance(statuses, list):
+        return None
+    for status in statuses:
+        if not isinstance(status, dict) or status.get("STATUS") in ("S", "I"):
+            continue
+        state = status.get("STATUS")
+        code = status.get("Code")
+        if state not in {"E", "W"}:
+            state = "unknown"
+        if type(code) is not int or not 0 <= code <= 65535:
+            code = None
+        return f"status {state}" + (f", code {code}" if code is not None else "")
+    return None
 
 
 class PoolOperationError(TelemetryError):
     """A pool command failure identified without including device response data."""
 
-    def __init__(self, step, cause=None):
+    def __init__(self, step, cause=None, *, acknowledgement=None):
         self.step = step
         self.cause_type = type(cause).__name__ if cause is not None else "Rejected"
-        super().__init__(f"Pool operation was not confirmed at {step}")
+        self.acknowledgement = _safe_acknowledgement(acknowledgement)
+        detail = f" [{self.acknowledgement}]" if self.acknowledgement else ""
+        super().__init__(f"Pool operation was not confirmed at {step}{detail}")
 
 
 def _valid_text(value, *, max_length=256):
@@ -298,7 +319,7 @@ class CanaanPoolController:
             except (TelemetryError, OSError, ValueError) as error:
                 raise PoolOperationError(f"setpool slot {index}", error) from None
             if not isinstance(response, dict) or not _valid_response_status(response, required=True):
-                raise PoolOperationError(f"setpool slot {index} acknowledgement")
+                raise PoolOperationError(f"setpool slot {index} acknowledgement", acknowledgement=response)
         if self.coordinator.gate_status() is not None:
             raise TelemetryError("Miner power or monitoring changed during pool configuration")
         try:
@@ -306,7 +327,7 @@ class CanaanPoolController:
         except (TelemetryError, OSError, ValueError) as error:
             raise PoolOperationError("poolpriority command", error) from None
         if not isinstance(priority, dict) or not _valid_response_status(priority, required=True):
-            raise PoolOperationError("poolpriority acknowledgement")
+            raise PoolOperationError("poolpriority acknowledgement", acknowledgement=priority)
         try:
             readback = self.read_slots()
         except (TelemetryError, OSError, ValueError) as error:

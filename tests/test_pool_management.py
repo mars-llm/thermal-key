@@ -152,6 +152,21 @@ class PoolManagementTests(unittest.TestCase):
         self.assertNotIn("wallet", str(caught.exception))
         self.assertNotIn("local-secret", str(caught.exception))
 
+    def test_rejected_pool_ack_reports_only_safe_status_code(self):
+        coordinator = SimpleNamespace(settings={"host": "miner.invalid", "port": 4028,
+                                                "timeout": 1}, gate_status=lambda: None)
+        controller = pools.CanaanPoolController(coordinator, {
+            "model": "Avalon Mini 3", "worker": "mini3", "web_username": "admin",
+            "web_password": "local-secret",
+        })
+        controller.miner.cmd = lambda *_args: {
+            "STATUS": [{"STATUS": "E", "Code": 14, "Msg": "private response must not be shown"}],
+        }
+        with self.assertRaises(pools.PoolOperationError) as caught:
+            controller.apply(pools.pool_credentials(self.credentials, "mini3"))
+        self.assertEqual(caught.exception.acknowledgement, "status E, code 14")
+        self.assertNotIn("private response", str(caught.exception))
+
     def test_canaan_preflight_error_identifies_safe_checkpoint(self):
         coordinator = SimpleNamespace(settings={"host": "miner.invalid", "port": 4028,
                                                 "timeout": 1}, gate_status=lambda: "Powered off")
