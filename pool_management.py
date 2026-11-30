@@ -258,6 +258,23 @@ class NerdQXPoolController:
 class PoolWriteMiner(Miner):
     """Permit only pool readback and the reviewed pool-write commands."""
 
+    def _decode_response(self, command, response):
+        try:
+            return super()._decode_response(command, response)
+        except json.JSONDecodeError:
+            if command != "setpool":
+                raise
+            # Canaan's successful setpool acknowledgement embeds unescaped LF.
+            parsed = json.loads(response.decode(), strict=False)
+            rows = parsed.get("STATUS") if isinstance(parsed, dict) else None
+            row = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
+            msg = row.get("Msg") if isinstance(row, dict) else None
+            if (not isinstance(msg, str) or row.get("Code") != 133 or row.get("STATUS") != "S"
+                    or not msg.startswith("Pool set info: \npool ")
+                    or not msg.endswith("\nPlease reboot miner to make config work.\n")):
+                raise ValueError("Invalid setpool acknowledgement") from None
+            return {"STATUS": [{"STATUS": "S", "Code": 133, "Msg": "Please reboot miner"}]}
+
     def cmd(self, command, param=None):
         if command in {"version", "pools"} and param is None:
             return super().cmd(command)

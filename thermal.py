@@ -872,6 +872,9 @@ class Miner:
             },
         )
 
+    def _decode_response(self, command: str, response: bytearray):
+        return json.loads(response.decode())
+
     def _exchange_once(self, command: str, param: Optional[str]) -> Dict:
         outcome_on_error = CommandOutcome.NOT_SENT
         sock = None
@@ -911,7 +914,7 @@ class Miner:
                     raise ValueError("response exceeds size limit")
                 if separator:
                     break
-            parsed = json.loads(response.decode())
+            parsed = self._decode_response(command, response)
             if not isinstance(parsed, dict):
                 raise ValueError("response is not a JSON object")
             return parsed

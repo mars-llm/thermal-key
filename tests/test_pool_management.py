@@ -227,6 +227,21 @@ class PoolManagementTests(unittest.TestCase):
             self.assertEqual(controller.apply(desired), pools.POOL_ORDER)
         self.assertEqual([call.args[0] for call in send.call_args_list], ["setpool"] * 3 + ["pools"])
 
+    def test_canaan_accepts_only_the_documented_multiline_setpool_success(self):
+        transport = pools.PoolWriteMiner("miner.invalid")
+        raw = (b'{"STATUS":[{"STATUS":"S","Code":133,"Msg":"Pool set info: \n'
+               b'pool 1 success set to url\nworker is synthetic\nworkerpassword is synthetic\n'
+               b'Please reboot miner to make config work.\n"}],"id":1}')
+        with patch("thermal.socket.socket") as socket:
+            socket.return_value.recv.return_value = raw + b"\x00"
+            decoded = transport.cmd("setpool", "synthetic")
+        self.assertEqual(decoded, {"STATUS": [{"STATUS": "S", "Code": 133, "Msg": "Please reboot miner"}]})
+        with self.assertRaises(ValueError):
+            transport._decode_response("pools", raw)
+        for altered in (raw.replace(b"133", b"132"), raw.replace(b"Pool set info:", b"Unknown:")):
+            with self.assertRaises(ValueError):
+                transport._decode_response("setpool", altered)
+
     def test_canaan_preflight_error_identifies_safe_checkpoint(self):
         coordinator = SimpleNamespace(settings={"host": "miner.invalid", "port": 4028,
                                                 "timeout": 1}, gate_status=lambda: "Powered off")
