@@ -52,7 +52,7 @@ def _safe_acknowledgement(response):
         message = message.casefold() if isinstance(message, str) else ""
         if any(word in message for word in ("password", "auth", "credential", "permission", "denied", "login")):
             category = "authentication"
-        elif any(word in message for word in ("parameter", "argument", "format")):
+        elif any(word in message for word in ("parameter", "argument", "format", "invalid", "range", "index", "slot")):
             category = "parameter"
         elif any(word in message for word in ("unknown", "unsupported", "command")):
             category = "command"

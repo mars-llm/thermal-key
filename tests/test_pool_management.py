@@ -174,6 +174,9 @@ class PoolManagementTests(unittest.TestCase):
         self.assertEqual(pools._safe_acknowledgement({
             "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "invalid parameter"}],
         }), "status E, code 132, category parameter")
+        self.assertEqual(pools._safe_acknowledgement({
+            "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "pool index invalid"}],
+        }), "status E, code 132, category parameter")
 
     def test_canaan_preflight_error_identifies_safe_checkpoint(self):
         coordinator = SimpleNamespace(settings={"host": "miner.invalid", "port": 4028,
