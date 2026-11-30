@@ -158,6 +158,15 @@ and `observe("unavailable")` after a failed read. `snapshot()` returns the lates
 state even if there has been no transition; check its `observed_at` for freshness.
 Health can be `UNKNOWN` while the miner is reachable. The Q snapshot, for example,
 does not include Wi-Fi signal, pool latency, or network failure counts.
+Async consumers should pass the request's UTC start time as `started_at`.
+This lets Guardian reject work that started before the target went unavailable
+or was paused. `guardian.ISSUE_METRICS` maps issue codes to the corresponding
+coverage fields for deciding when to clear an alert.
+
+Guardian uses absolute temperature warnings. It does not treat an unverified
+firmware setpoint as an ASIC safety limit, or the raw Avalon Q network counter as
+evidence of a current outage. This does not change the raw telemetry reported by
+other commands.
 
 ## Fleet workflows
 

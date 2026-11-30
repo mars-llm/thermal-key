@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import time
+from types import MappingProxyType
 
 if __package__:
     from .telemetry import SCHEMA_VERSION as TELEMETRY_SCHEMA_VERSION
@@ -22,6 +23,30 @@ else:
 SCHEMA_VERSION = 1
 AVAILABILITY = frozenset({"current", "unavailable", "unsupported", "paused"})
 SUPPORTED_MODELS = frozenset({"mini3", "nano3s", "q"})
+
+ISSUE_METRICS = MappingProxyType({
+    "fan_error": "fan_error",
+    "fan_imbalance": "fan_rpms",
+    "fan_stopped": "fan_rpms",
+    "hardware_errors": "hardware_errors",
+    "hashrate_drift": "hashrate",
+    "latency": "latency",
+    "network_failures": "network_failures",
+    "reject_rate": "reject_rate",
+    "rssi": "rssi",
+    "temperature": "temperature",
+})
+
+
+def _guardian_stats(model, stats):
+    # The firmware target may govern a different sensor than the measured ASIC maximum.
+    # Keep absolute temperature warnings without treating the target as a safety threshold.
+    stats = {**stats, "target_temp": None}
+    stats["temp_max"] = _number(stats.get("temp_max"), minimum=1, maximum=200)
+    if model == "q":
+        # The raw Q NETFAIL layout and counter semantics are not verified.
+        stats["net_failures_total"] = None
+    return stats
 
 
 class GuardianMiner(Miner):
@@ -71,28 +96,37 @@ class GuardianState:
 class GuardianMonitor:
     """Track a single target without performing I/O. Feed accepted observations serially."""
 
-    def __init__(self, target):
+    def __init__(self, target, *, clock=None):
         self.target = target
         self.health = HealthTracker()
         self.state = None
         self._last_observed = None
+        self._invalidated_at = None
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
 
-    def _update(self, availability, model=None, stats=None, *, observed_at=None):
+    def _update(self, availability, model=None, stats=None, *, observed_at=None, started_at=None):
+        if observed_at is not None and (
+            (self._last_observed is not None and observed_at <= self._last_observed)
+            or (self._invalidated_at is not None and (started_at or observed_at) <= self._invalidated_at)
+        ):
+            return None
         model = model if model in SUPPORTED_MODELS else ""
-        if availability != "current" or not stats:
+        if availability == "current" and not stats:
+            availability = "unavailable"
+        if availability == "current" and not model:
+            availability = "unsupported"
+        if availability != "current":
             if self.state is not None and self.state.availability == "current":
                 self.health = HealthTracker()
-            state = GuardianState(availability if availability != "current" else "unavailable", model)
+            now = self._clock()
+            self._invalidated_at = max(now, self._invalidated_at or now)
+            state = GuardianState(availability, model)
         else:
-            if not model:
-                return self._update("unsupported")
-            observed_at = observed_at or datetime.now(timezone.utc)
-            if self._last_observed is not None and observed_at <= self._last_observed:
-                return None
+            observed_at = observed_at or self._clock()
             self._last_observed = observed_at
             if self.state is not None and self.state.model != model:
                 self.health = HealthTracker()
-            health = self.health.evaluate(stats)
+            health = self.health.evaluate(_guardian_stats(model, stats))
             state = GuardianState(
                 "current", model, health["status"], health["baseline_state"],
                 tuple(sorted((issue["code"], issue["severity"]) for issue in health["issues"])),
@@ -109,33 +143,42 @@ class GuardianMonitor:
             "previous_health": previous.health if previous else None,
         }
 
-    def observe(self, availability, model=None, stats=None):
-        """Consume a GuardianMiner reading or mark a target paused/unavailable."""
+    def _validate_time(self, value):
+        if (not isinstance(value, datetime) or value.utcoffset() is None or value > self._clock()):
+            raise ValueError("Guardian observation requires a valid, non-future timestamp with timezone")
+        return value.astimezone(timezone.utc)
+
+    def observe(self, availability, model=None, stats=None, *, started_at=None):
+        """Consume a reading or a gate change; async readers pass their request start."""
         if not isinstance(availability, str) or availability not in AVAILABILITY:
             raise ValueError("Invalid Guardian availability")
         if model is not None and not isinstance(model, str):
             raise ValueError("Invalid Guardian model")
         if availability == "current" and not isinstance(stats, dict):
             raise ValueError("Current Guardian observation requires normalized stats")
-        return self._update(availability, model, stats)
+        if started_at is not None:
+            started_at = self._validate_time(started_at)
+        return self._update(availability, model, stats, observed_at=started_at)
 
-    def observe_telemetry(self, snapshot):
+    def observe_telemetry(self, snapshot, *, started_at=None):
         """Consume a v1 telemetry.py snapshot without a second device request."""
         if (not isinstance(snapshot, dict) or type(snapshot.get("schema_version")) is not int
                 or snapshot["schema_version"] != TELEMETRY_SCHEMA_VERSION
                 or not isinstance(snapshot.get("metrics"), dict)):
             raise ValueError("Expected a v1 Thermal Key telemetry snapshot")
-        if snapshot.get("model") != "Avalon Q":
-            return self._update("unsupported")
         try:
             stamp = snapshot["observed_at"]
             if stamp.endswith("Z"):
                 stamp = stamp[:-1] + "+00:00"
-            observed = datetime.fromisoformat(stamp)
-            if observed.utcoffset() is None or observed > datetime.now(timezone.utc):
-                raise ValueError
+            observed = self._validate_time(datetime.fromisoformat(stamp))
         except (AttributeError, KeyError, TypeError, ValueError):
             raise ValueError("Telemetry observation requires a valid, non-future timestamp with timezone") from None
+        if started_at is not None:
+            started_at = self._validate_time(started_at)
+            if started_at > observed:
+                raise ValueError("Guardian observation cannot precede its request")
+        if snapshot.get("model") != "Avalon Q":
+            return self._update("unsupported", observed_at=observed, started_at=started_at)
 
         metrics = snapshot["metrics"]
         minutes = _number(metrics.get("uptime_minutes"))
@@ -153,7 +196,7 @@ class GuardianMonitor:
             "reject_rate": _extract_reject_rate({"Accepted": _integer(metrics.get("accepted_shares")),
                                                "Rejected": _integer(metrics.get("rejected_shares"))}),
         }
-        return self._update("current", "q", stats, observed_at=observed.astimezone(timezone.utc))
+        return self._update("current", "q", stats, observed_at=observed, started_at=started_at)
 
     def snapshot(self):
         """Return current state even if the last observation emitted no transition."""
@@ -173,7 +216,8 @@ class TargetMonitor(GuardianMonitor):
         self.read_snapshot = read_snapshot
 
     def poll(self):
-        return self.observe(*self.read_snapshot())
+        started_at = self._clock()
+        return self.observe(*self.read_snapshot(), started_at=started_at)
 
 
 def main(argv=None):

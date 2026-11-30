@@ -4,10 +4,11 @@ import io
 import json
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
-from guardian import GuardianMiner, GuardianMonitor, TargetMonitor, main
-from thermal import CommandOutcome, CommandResult
+from guardian import ISSUE_METRICS, GuardianMiner, GuardianMonitor, TargetMonitor, main
+from thermal import HEALTH_SCORE_PENALTIES, CommandOutcome, CommandResult
 
 
 def current(**overrides):
@@ -45,7 +46,8 @@ class GuardianTests(unittest.TestCase):
         self.assertIn("network_failures", monitor.snapshot()["missing_metrics"])
 
     def test_duplicate_or_older_q_snapshot_cannot_train_or_reanimate(self):
-        monitor = GuardianMonitor(1)
+        now = datetime(2026, 1, 1, 0, 0, 3, 500000, tzinfo=timezone.utc)
+        monitor = GuardianMonitor(1, clock=lambda: now)
         first = q_snapshot(3)
         monitor.observe_telemetry(first)
         for sample in (first, q_snapshot(2), first):
@@ -58,9 +60,57 @@ class GuardianTests(unittest.TestCase):
         self.assertIsNone(monitor.observe("paused", "q"))
         self.assertIsNone(monitor.observe_telemetry(first))
         self.assertEqual(monitor.snapshot()["availability"], "paused")
+        now += timedelta(seconds=1)
         current_event = monitor.observe_telemetry(q_snapshot(4))
         self.assertEqual(current_event["baseline_state"], "calibrating")
         self.assertEqual(list(monitor.health.samples), [50])
+
+    def test_gate_invalidates_buffered_readings_from_both_adapters(self):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        for gate in ("paused", "unavailable"):
+            with self.subTest(gate=gate):
+                now = start + timedelta(seconds=3)
+                monitor = GuardianMonitor(1, clock=lambda: now)
+                monitor.observe_telemetry(q_snapshot(1))
+                monitor.observe(gate, "q")
+                now += timedelta(seconds=3)
+                # Newer than the last accepted sample, but still from before the gate.
+                self.assertIsNone(monitor.observe_telemetry(q_snapshot(2)))
+                # A poll crossed the gate and stamped completion after it.
+                self.assertIsNone(monitor.observe_telemetry(q_snapshot(5), started_at=start + timedelta(seconds=2)))
+                self.assertIsNone(monitor.observe(*current(), started_at=start + timedelta(seconds=2)))
+                self.assertEqual(monitor.snapshot()["availability"], gate)
+                fresh = monitor.observe(*current(), started_at=start + timedelta(seconds=4))
+                self.assertEqual(fresh["availability"], "current")
+                self.assertEqual(fresh["baseline_state"], "calibrating")
+
+    def test_issue_metric_lookup_stays_in_sync_with_health_rules(self):
+        self.assertEqual(set(ISSUE_METRICS), set(HEALTH_SCORE_PENALTIES))
+        self.assertEqual(ISSUE_METRICS["latency"], "latency")
+        monitor = GuardianMonitor(1)
+        event = monitor.observe(*current(ping_ms=2000))
+        self.assertIn({"code": "latency", "severity": "critical"}, event["issues"])
+        cleared = monitor.observe(*current())
+        self.assertNotIn(ISSUE_METRICS["latency"], cleared["missing_metrics"])
+        self.assertFalse(cleared["issues"])
+
+    def test_guardian_does_not_promote_unverified_counter_or_temperature_target(self):
+        monitor = GuardianMonitor(1)
+        _, _, stats = current(temp=65, temp_max=72, target_temp=65, net_failures_total=7_000_000_000)
+        event = monitor.observe("current", "q", stats)
+        self.assertEqual(event["health"], "UNKNOWN")
+        self.assertEqual(event["missing_metrics"], ["network_failures"])
+        self.assertEqual(event["issues"], [])
+        for model, temp, expected in (("nano3s", 96, "WARN"), ("q", 101, "CRITICAL")):
+            with self.subTest(model=model):
+                event = monitor.observe("current", model, {**stats, "temp_max": temp, "net_failures_total": 0})
+                self.assertEqual(event["health"], expected)
+                self.assertEqual(event["issues"][0]["code"], "temperature")
+
+    def test_zero_chip_reading_does_not_mask_valid_temperature(self):
+        event = GuardianMonitor(1).observe(*current(temp=102, temp_max=0))
+        self.assertEqual(event["health"], "CRITICAL")
+        self.assertEqual(event["issues"][0]["code"], "temperature")
 
     def test_q_consumer_preserves_real_warning_and_relearns_after_mode_switch(self):
         monitor = GuardianMonitor(1)
