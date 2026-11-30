@@ -130,6 +130,27 @@ class PoolManagementTests(unittest.TestCase):
         self.assertEqual(str(caught.exception), "Pool plan failed during Canaan preflight for unit 1 (TelemetryError)")
         self.assertEqual(events, [("preflight", "a")])
 
+    def test_canaan_write_error_identifies_slot_without_echoing_parameters(self):
+        coordinator = SimpleNamespace(settings={"host": "miner.invalid", "port": 4028,
+                                                "timeout": 1}, gate_status=lambda: None)
+        controller = pools.CanaanPoolController(coordinator, {
+            "model": "Avalon Mini 3", "worker": "mini3", "web_username": "admin",
+            "web_password": "local-secret",
+        })
+        calls = []
+
+        def fail(command, parameter=None):
+            calls.append(command)
+            raise TelemetryError("transport failed")
+
+        controller.miner.cmd = fail
+        with self.assertRaises(pools.PoolOperationError) as caught:
+            controller.apply(pools.pool_credentials(self.credentials, "mini3"))
+        self.assertEqual(caught.exception.step, "setpool slot 1")
+        self.assertEqual(calls, ["setpool"])
+        self.assertNotIn("wallet", str(caught.exception))
+        self.assertNotIn("local-secret", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
