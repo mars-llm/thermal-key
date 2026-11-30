@@ -38,7 +38,7 @@ class HealthScoreTests(unittest.TestCase):
         self.assertEqual(health["status"], "OK")
         self.assertEqual(health["score"], 100)
         self.assertEqual(health["issues"], [])
-        self.assertEqual(health["thermal_headroom"], 15)
+        self.assertIsNone(health["thermal_headroom"])
         self.assertEqual(health["missing_metrics"], [])
 
     def test_empty_and_missing_health_signals_are_unknown(self):
@@ -139,7 +139,7 @@ class HealthScoreTests(unittest.TestCase):
     def test_thermal_fan_and_network_faults_are_explained(self):
         health = thermal.evaluate_health(
             _healthy_stats(
-                temp_max=85,
+                temp_max=105,
                 fan_rpms=[1400, 0, 1390, 1410],
                 fan_error=1,
                 rssi=-82,
@@ -153,6 +153,61 @@ class HealthScoreTests(unittest.TestCase):
         self.assertTrue(
             {"temperature", "fan_error", "fan_stopped", "rssi", "latency", "network_failures"}.issubset(codes)
         )
+
+    def test_fan_setpoint_is_not_a_critical_temperature_limit(self):
+        for measured, expected in ((72, "OK"), (96, "WARN"), (101, "CRITICAL")):
+            with self.subTest(measured=measured):
+                stats = _healthy_stats(temp_max=measured, target_temp=65, temp_avg=64)
+                self.assertEqual(thermal.evaluate_health(stats)["status"], expected)
+                self.assertEqual(thermal.HealthTracker().evaluate(stats)["status"], expected)
+
+    def test_asic_average_is_used_if_maximum_is_a_boot_sentinel(self):
+        health = thermal.evaluate_health(_healthy_stats(temp_max=0, temp_avg=103, temp=58))
+        self.assertEqual(health["status"], "CRITICAL")
+        self.assertEqual([issue["code"] for issue in health["issues"]], ["temperature"])
+
+    def test_network_history_and_fan_delta_stay_diagnostic_in_jsonl(self):
+        raw = ("TMax[94] TAvg[84] TarT[80] PFCnt[8] "
+               "NETFAIL[1700000100 1700000110 0 0 0 0 0 0]")
+        stats = thermal.parse_mm_id0(raw, device_key="nano3s")
+        health = thermal.evaluate_health(stats)
+        self.assertEqual([issue["code"] for issue in health["issues"]], ["temperature"])
+        self.assertIn("network_failures", health["missing_metrics"])
+        with patch("thermal.append_jsonl") as log:
+            thermal.append_health_event("ignored", "miner", "watch", health, stats)
+        event = log.call_args.args[1]
+        self.assertEqual(event["diagnostics"]["fan_control_delta_c"], 4)
+        self.assertEqual(event["diagnostics"]["pool_disconnect_count"], 8)
+        self.assertEqual(event["diagnostics"]["pool_outage_history_size"], 1)
+        self.assertEqual(event["diagnostics"]["pool_last_outage_duration_s"], 10)
+        self.assertIsNone(event["net_failures_total"])
+        self.assertNotIn("1700000100", json.dumps(event))
+
+    def test_status_and_watch_label_reference_values_without_using_them_as_limits(self):
+        class SampleMiner(thermal.Miner):
+            def cmd(self, command, param=None):
+                if command == "version":
+                    return {"VERSION": [{"PROD": "Avalon Nano 3S"}]}
+                if command == "stats":
+                    return {"STATS": [{"MM ID0": "TAvg[84] TMax[96] TarT[80] PFCnt[8] "
+                                      "GHSavg[5500] WORKMODE[0] "
+                                      "NETFAIL[1700000100 1700000110 0 0 0 0 0 0]"}]}
+                return {}
+
+        class Args:
+            interval = 1
+
+        output = io.StringIO()
+        with redirect_stdout(output), patch("thermal.time.sleep", side_effect=KeyboardInterrupt):
+            self.assertTrue(thermal.do_status(SampleMiner("miner.invalid"), Args))
+            self.assertTrue(thermal.do_watch(SampleMiner("miner.invalid"), Args))
+        display = output.getvalue()
+        self.assertIn("fan target (ASIC avg) 80C", display)
+        self.assertIn("TAvg vs target +4C", display)
+        self.assertIn("pool disconnects since process start 8", display)
+        self.assertIn("last recorded outage 10s", display)
+        self.assertIn("Health WARN", display)
+        self.assertNotIn("CRITICAL", display)
 
     def test_explicit_baseline_detects_performance_drift(self):
         warning = thermal.evaluate_health(_healthy_stats(hashrate=80), baseline_hashrate=100)

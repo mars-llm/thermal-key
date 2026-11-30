@@ -44,7 +44,7 @@ DEVICE_PROFILES = {
     "q": {"short": "Q", "label": "Avalon Q"},
 }
 
-DEFAULT_TEMP_KEYS = ["HBTemp", "OTemp", "TAvg", "MTavg", "TarT", "ITemp"]
+DEFAULT_TEMP_KEYS = ["HBTemp", "OTemp", "TAvg", "MTavg", "ITemp"]
 DEVICE_TEMP_KEYS = {
     "mini3": DEFAULT_TEMP_KEYS,
     "nano3s": DEFAULT_TEMP_KEYS,
@@ -59,7 +59,6 @@ DEFAULT_BASELINE_WINDOW_SAMPLES = 12
 DEFAULT_BASELINE_MINIMUM_SAMPLES = 3
 ABSOLUTE_MINIMUM_BASELINE_SAMPLES = 2
 BASELINE_SAMPLE_MINIMUM_RATIO = 1.0 - (HASHRATE_DRIFT_WARNING_PERCENT / 100.0)
-THERMAL_HEADROOM_WARNING_C = 5.0
 TEMPERATURE_WARNING_C = 90.0
 TEMPERATURE_CRITICAL_C = 100.0
 FAN_IMBALANCE_WARNING_RATIO = 0.25
@@ -364,7 +363,85 @@ def device_short_name(prod: Optional[str]) -> str:
     return prod[:8]
 
 
-def parse_mm_id0(mm: str, temp_keys: Optional[List[str]] = None) -> Dict:
+def firmware_diagnostics(mm: str, device_key: Optional[str] = None) -> Dict[str, Any]:
+    """Decode reference Nano 3S telemetry without inferring other models' layouts."""
+    def fields(key):
+        return re.findall(r"(?<![A-Za-z0-9_])" + re.escape(key) + r"\[([^\]]*)\]", mm)
+
+    def field(key):
+        values = fields(key)
+        return values[0].strip() if len(values) == 1 else None
+
+    def temperature(key):
+        value = _parse_optional_float(field(key))
+        return value if value is not None and 0 < value <= 200 else None
+
+    target = temperature("TarT")
+    average = temperature("TAvg")
+    reference = "asic_average" if device_key == "nano3s" else "unverified"
+    counter = field("PFCnt")
+    count = int(counter) if counter is not None and re.fullmatch(r"[0-9]{1,10}", counter) else None
+    if count is not None and count > 0xFFFFFFFF:
+        count = None
+    vectors = fields("NETFAIL")
+    slots = []
+    netfail_format = "missing"
+    history = None
+    if len(vectors) > 1:
+        netfail_format = "malformed"
+    elif vectors:
+        parts = vectors[0].split(None, 32)
+        if parts and all(re.fullmatch(r"-?[0-9]{1,10}", part) for part in parts) and len(parts) <= 32:
+            slots = [int(part) for part in parts]
+            netfail_format = "unverified"
+        else:
+            netfail_format = "malformed"
+    if device_key == "nano3s" and len(slots) == 8:
+        # Reference firmware stores four pairs of Unix timestamps, not counters.
+        pairs = list(zip(slots[::2], slots[1::2]))
+        if all((start == end == 0) or
+               (1_000_000_000 <= start <= 0xFFFFFFFF and (end == 0 or start <= end <= 0xFFFFFFFF))
+               for start, end in pairs):
+            netfail_format = "nano3s_pool_outage_ring"
+            history = [{"disconnected_at_unix_s": start, "reconnected_at_unix_s": end or None}
+                       for start, end in sorted(pairs) if start]
+    return {
+        "target_temp": target,
+        "temp_avg": average,
+        "target_temp_reference": reference if target is not None else None,
+        "fan_control_delta_c": (average - target if reference == "asic_average"
+                                and average is not None and target is not None else None),
+        "netfail_format": netfail_format,
+        "net_failures": slots,
+        "net_failures_total": None,  # Legacy field; never derive it from NETFAIL slots.
+        "pf_count": count,
+        "pool_disconnect_count": count if device_key == "nano3s" else None,
+        "pool_outage_history": history,
+    }
+
+
+def summarize_firmware_diagnostics(stats: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep raw history and timestamps out of default JSON diagnostics."""
+    history = stats.get("pool_outage_history")
+    duration = None
+    if history:
+        last = history[-1]
+        if last["reconnected_at_unix_s"] is not None:
+            duration = last["reconnected_at_unix_s"] - last["disconnected_at_unix_s"]
+    return {
+        "target_temperature_c": stats.get("target_temp"),
+        "target_temperature_reference": stats.get("target_temp_reference"),
+        "asic_average_temperature_c": stats.get("temp_avg"),
+        "fan_control_delta_c": stats.get("fan_control_delta_c"),
+        "netfail_format": stats.get("netfail_format") or "missing",
+        "reported_pf_count": stats.get("pf_count"),
+        "pool_disconnect_count": stats.get("pool_disconnect_count"),
+        "pool_outage_history_size": len(history) if history is not None else None,
+        "pool_last_outage_duration_s": duration,
+    }
+
+
+def parse_mm_id0(mm: str, temp_keys: Optional[List[str]] = None, *, device_key: Optional[str] = None) -> Dict:
     """Parse MM ID0 stats payload into normalized metrics."""
     def get(pattern) -> Optional[str]:
         match = re.search(pattern, mm)
@@ -386,10 +463,13 @@ def parse_mm_id0(mm: str, temp_keys: Optional[List[str]] = None) -> Dict:
 
     def select_temp(keys: List[str]) -> Optional[int]:
         for key in keys:
+            if key == "TarT":
+                continue
             value = parse_number(get_field(key))
             if value is None:
                 continue
-            if -40 <= value <= 200:
+            minimum = 1 if key in {"TMax", "MTmax", "TAvg", "MTavg"} else -40
+            if minimum <= value <= 200:
                 return int(value)
         return None
 
@@ -431,7 +511,6 @@ def parse_mm_id0(mm: str, temp_keys: Optional[List[str]] = None) -> Dict:
     temp_inlet = select_temp(["ITemp"])
     temp_board_inlet = select_temp(["HBITemp"])
     temp_board_outlet = select_temp(["HBOTemp"])
-    target_temp = select_temp(["TarT"])
     fan_rpms = []
     for index in range(1, 5):
         rpm = parse_int(get_field(f"Fan{index}"))
@@ -445,17 +524,8 @@ def parse_mm_id0(mm: str, temp_keys: Optional[List[str]] = None) -> Dict:
 
     rssi = parse_int(get_field("RSSI"))
     ping_ms = parse_int(get_field("PING"))
-    net_failures_text = get_field("NETFAIL")
-    net_failures = (
-        [_parse_optional_int(value) for value in re.findall(r"-?\d+", net_failures_text)]
-        if net_failures_text
-        else []
-    )
-    net_failures = [value for value in net_failures if value is not None]
-    net_failures_total = sum(net_failures) if net_failures and all(value >= 0 for value in net_failures) else None
     filter_value = parse_int(get_field("Filter"))
     memory_free_kb = parse_int(get_field("MEMFREE"))
-    pf_count = parse_int(get_field("PFCnt"))
 
     hashrate_val = _parse_optional_float(get(r'GHSavg\[([0-9.]+)\]'))
     hashrate_max_val = _parse_optional_float(get(r'GHSmm\[([0-9.]+)\]'))
@@ -479,7 +549,6 @@ def parse_mm_id0(mm: str, temp_keys: Optional[List[str]] = None) -> Dict:
         "temp_inlet": temp_inlet,
         "temp_board_inlet": temp_board_inlet,
         "temp_board_outlet": temp_board_outlet,
-        "target_temp": target_temp,
         "fan_rpm": fan_rpm,
         "fan_rpms": fan_rpms,
         "fan_pct": fan_pct,
@@ -490,11 +559,9 @@ def parse_mm_id0(mm: str, temp_keys: Optional[List[str]] = None) -> Dict:
         "power_out": power_out,
         "rssi": rssi,
         "ping_ms": ping_ms,
-        "net_failures": net_failures,
-        "net_failures_total": net_failures_total,
         "filter_value": filter_value,
         "memory_free_kb": memory_free_kb,
-        "pf_count": pf_count,
+        **firmware_diagnostics(mm, device_key),
         "workmode": workmode,
         "worklevel": worklevel,
         "hw_errors": hw_errors,
@@ -560,28 +627,12 @@ def evaluate_health(stats: Dict, baseline_hashrate: Optional[float] = None) -> D
             )
 
     observed_temp = None
-    for key in ("temp_max", "temp"):
+    for key in ("temp_max", "temp_avg", "temp"):
         value = _to_float(stats.get(key), None)
-        if value is not None and -40 <= value <= 200:
+        if value is not None and (-40 if key == "temp" else 1) <= value <= 200:
             observed_temp = value
             break
-    target_temp = _to_float(stats.get("target_temp"), None)
-    thermal_headroom = None
-    if observed_temp is not None and target_temp is not None:
-        thermal_headroom = target_temp - observed_temp
-        if thermal_headroom < 0:
-            add_issue(
-                "temperature",
-                "critical",
-                f"temperature is {-thermal_headroom:.1f}C above the {target_temp:.0f}C target",
-            )
-        elif thermal_headroom <= THERMAL_HEADROOM_WARNING_C:
-            add_issue(
-                "temperature",
-                "warning",
-                f"only {thermal_headroom:.1f}C thermal headroom remains",
-            )
-    elif observed_temp is not None:
+    if observed_temp is not None:
         if observed_temp >= TEMPERATURE_CRITICAL_C:
             add_issue("temperature", "critical", f"temperature is {observed_temp:.0f}C")
         elif observed_temp >= TEMPERATURE_WARNING_C:
@@ -664,7 +715,7 @@ def evaluate_health(stats: Dict, baseline_hashrate: Optional[float] = None) -> D
         "missing_metrics": missing_metrics,
         "baseline_hashrate": baseline_hashrate,
         "hashrate_drop_pct": hashrate_drop_pct,
-        "thermal_headroom": thermal_headroom,
+        "thermal_headroom": None,  # Legacy field; the firmware setpoint is not a safety limit.
     }
 
 
@@ -779,6 +830,7 @@ def append_health_event(
             "rssi": stats.get("rssi"),
             "ping_ms": stats.get("ping_ms"),
             "net_failures_total": stats.get("net_failures_total"),
+            "diagnostics": summarize_firmware_diagnostics(stats),
         },
     )
 
@@ -1052,7 +1104,7 @@ class Miner:
             "temp_inlet": None,
             "temp_board_inlet": None,
             "temp_board_outlet": None,
-            "target_temp": None,
+            **firmware_diagnostics(""),
             "fan_rpm": None,
             "fan_rpms": [],
             "fan_pct": None,
@@ -1063,11 +1115,8 @@ class Miner:
             "power_out": power_out,
             "rssi": None,
             "ping_ms": None,
-            "net_failures": [],
-            "net_failures_total": None,
             "filter_value": None,
             "memory_free_kb": None,
-            "pf_count": None,
             "workmode": workmode,
             "worklevel": worklevel,
             "hw_errors": _to_int(dev.get("Hardware Errors", summary.get("Hardware Errors")), None),
@@ -1089,7 +1138,7 @@ class Miner:
                 if not isinstance(mm_payload, str) or not mm_payload:
                     continue
                 temp_keys = DEVICE_TEMP_KEYS.get(device_key, DEFAULT_TEMP_KEYS)
-                return parse_mm_id0(mm_payload, temp_keys=temp_keys)
+                return parse_mm_id0(mm_payload, temp_keys=temp_keys, device_key=device_key)
             return {}
 
         parsed = parse_entries(self.cmd("stats"))
@@ -1268,10 +1317,14 @@ def do_status(m: Miner, args, compact: bool = False):
         print(f"  Mode       {mode_name(stats['workmode'], device_key)} (level {fmt_unknown(stats['worklevel'])})")
         print(f"  Uptime     {fmt_uptime(stats.get('uptime'))}")
         thermal_parts = []
+        if stats.get("temp_avg") is not None:
+            thermal_parts.append(f"ASIC avg {stats['temp_avg']:g}C")
         if stats.get("target_temp") is not None:
-            thermal_parts.append(f"target {stats['target_temp']}C")
-        if health and health.get("thermal_headroom") is not None:
-            thermal_parts.append(f"headroom {health['thermal_headroom']:.0f}C")
+            reference = ("fan target (ASIC avg)" if stats.get("target_temp_reference") == "asic_average"
+                         else "firmware target (sensor unverified)")
+            thermal_parts.append(f"{reference} {stats['target_temp']:g}C")
+        if stats.get("fan_control_delta_c") is not None:
+            thermal_parts.append(f"TAvg vs target {stats['fan_control_delta_c']:+g}C")
         if stats.get("temp_inlet") is not None:
             thermal_parts.append(f"inlet {stats['temp_inlet']}C")
         if stats.get("temp_board_inlet") is not None:
@@ -1290,8 +1343,19 @@ def do_status(m: Miner, args, compact: bool = False):
             network_parts.append(f"RSSI {stats['rssi']} dBm")
         if stats.get("ping_ms") is not None:
             network_parts.append(f"ping {stats['ping_ms']} ms")
-        if stats.get("net_failures_total") is not None:
-            network_parts.append(f"failures {stats['net_failures_total']}")
+        if stats.get("pool_disconnect_count") is not None:
+            network_parts.append(f"pool disconnects since process start {stats['pool_disconnect_count']}")
+        elif stats.get("pf_count") is not None:
+            network_parts.append(f"reported PFCnt {stats['pf_count']} (unverified)")
+        history = stats.get("pool_outage_history")
+        if history is not None:
+            network_parts.append(f"pool outage history {len(history)} entries")
+            if history:
+                duration = summarize_firmware_diagnostics(stats)["pool_last_outage_duration_s"]
+                network_parts.append(f"last recorded outage {duration}s" if duration is not None
+                                     else "last outage has no recorded reconnect")
+        elif stats.get("netfail_format") in {"unverified", "malformed"}:
+            network_parts.append(f"NETFAIL {stats['netfail_format']} (not a count)")
         if network_parts:
             print(f"  Network    {', '.join(network_parts)}")
 
@@ -1362,10 +1426,12 @@ def do_watch(m: Miner, args):
                 temp = "UNKNOWN" if stats.get("temp") is None else f"{stats['temp']}C"
                 fan = "UNKNOWN" if stats.get("fan_pct") is None else f"{stats['fan_pct']}%"
                 power = "UNKNOWN" if stats.get("power_in") is None else f"{stats['power_in']}W"
+                delta = stats.get("fan_control_delta_c")
+                regulation = f" | TAvg vs target {delta:+g}C" if delta is not None else ""
                 line = (
                     f"[{timestamp}] {hashrate} | {temp} | Fan {fan} | {power} | "
                     f"Mode {mode} | Health {health['status']} {fmt_unknown(health['score'])} | "
-                    f"Baseline {health['baseline_state']} | "
+                    f"Baseline {health['baseline_state']}{regulation} | "
                     f"Up {fmt_uptime(stats.get('uptime'))}"
                 )
                 print("\r" + line.ljust(previous_line_width), end='', flush=True)

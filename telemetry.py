@@ -8,9 +8,11 @@ import re
 import sys
 
 if __package__:
-    from .thermal import Miner, device_key_from_product, mode_name
+    from .thermal import (Miner, device_key_from_product, firmware_diagnostics,
+                          mode_name, summarize_firmware_diagnostics)
 else:
-    from thermal import Miner, device_key_from_product, mode_name
+    from thermal import (Miner, device_key_from_product, firmware_diagnostics,
+                         mode_name, summarize_firmware_diagnostics)
 
 SCHEMA_VERSION = 1
 CLIENT_VERSION = "1.0.0"
@@ -112,6 +114,11 @@ def normalize_snapshot(version, stats, summary):
     }
     for index in range(1, 5):
         metrics[f"fan_{index}_rpm"] = _integer(field(f"Fan{index}"), maximum=30000)
+    diagnostic_fields = firmware_diagnostics(text, "q")
+    diagnostics = {}
+    if (diagnostic_fields["netfail_format"] != "missing" or diagnostic_fields["target_temp"] is not None
+            or diagnostic_fields["pf_count"] is not None):
+        diagnostics["diagnostics"] = summarize_firmware_diagnostics(diagnostic_fields)
     return {
         "schema_version": SCHEMA_VERSION,
         "observed_at": datetime.now(timezone.utc).isoformat(),
@@ -119,6 +126,7 @@ def normalize_snapshot(version, stats, summary):
         "firmware_version": _version(ver.get("LVERSION")),
         "api_version": _version(ver.get("API")),
         "metrics": metrics,
+        **diagnostics,
     }
 
 

@@ -77,6 +77,19 @@ class TelemetryTests(unittest.TestCase):
         self.assertIsNone(metrics["work_mode"])
         self.assertIsNone(metrics["inlet_temperature_c"])
 
+    def test_q_diagnostics_do_not_present_unknown_firmware_fields_as_counters(self):
+        result = telemetry.normalize_snapshot(*responses(
+            "TAvg[65] TMax[72] TarT[65] PFCnt[20] NETFAIL[1700000110 1700000120 0 0]"
+        ))
+        diag = result["diagnostics"]
+        self.assertEqual(diag["target_temperature_reference"], "unverified")
+        self.assertEqual(diag["target_temperature_c"], 65)
+        self.assertEqual(diag["netfail_format"], "unverified")
+        self.assertEqual(diag["reported_pf_count"], 20)
+        self.assertIsNone(diag["pool_disconnect_count"])
+        self.assertIsNone(diag["fan_control_delta_c"])
+        self.assertNotIn("1700000110", json.dumps(result))
+
     def test_client_sends_only_three_allowed_reads_without_retry(self):
         client = telemetry.QTelemetryClient("miner.example")
         with patch.object(thermal.Miner, "cmd", side_effect=responses()) as send:

@@ -112,6 +112,21 @@ class GuardianTests(unittest.TestCase):
         self.assertEqual(event["health"], "CRITICAL")
         self.assertEqual(event["issues"][0]["code"], "temperature")
 
+    def test_q_diagnostics_round_trip_without_becoming_an_alarm(self):
+        monitor = GuardianMonitor(1)
+        snapshot = q_snapshot(1)
+        snapshot["diagnostics"] = {"target_temperature_c": 60, "reported_pf_count": 50,
+                                   "netfail_format": "unverified", "net_failures_total": 7_000_000_000}
+        first = monitor.observe_telemetry(snapshot)
+        self.assertEqual(first["issues"], [])
+        self.assertEqual(first["diagnostics"]["target_temperature_reference"], "unverified")
+        self.assertEqual(first["diagnostics"]["reported_pf_count"], 50)
+        self.assertIn("network_failures", first["missing_metrics"])
+        newer = {**q_snapshot(2), "diagnostics": {**snapshot["diagnostics"], "reported_pf_count": 51}}
+        self.assertIsNone(monitor.observe_telemetry(newer))
+        self.assertEqual(monitor.snapshot()["diagnostics"]["reported_pf_count"], 51)
+        self.assertIsNone(monitor.observe("paused")["diagnostics"])
+
     def test_q_consumer_preserves_real_warning_and_relearns_after_mode_switch(self):
         monitor = GuardianMonitor(1)
         for second in range(1, 5):

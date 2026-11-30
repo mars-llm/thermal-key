@@ -223,7 +223,7 @@ class ParseNano3sProperties(unittest.TestCase):
         self.assertEqual(stats["fan_rpms"], [1100])
         self.assertEqual(stats["ping_ms"], 233)
         self.assertEqual(stats["net_failures"], [0, 0, 0, 0])
-        self.assertEqual(stats["net_failures_total"], 0)
+        self.assertIsNone(stats["net_failures_total"])
         self.assertEqual(stats["memory_free_kb"], 64748)
         self.assertEqual(stats["pf_count"], 2)
 
@@ -247,6 +247,50 @@ class ParseNano3sProperties(unittest.TestCase):
         mm = _build_mm(fields)
         stats = thermal.parse_mm_id0(mm)
         self.assertIsNone(stats["temp"])
+
+    def test_nano3s_reference_ring_keeps_event_pairs_not_a_sum(self):
+        payload = ("NETFAIL[1700000300 0 1700000100 1700000113 0 0 0 0] "
+                   "PFCnt[42] TAvg[81] TMax[96] TarT[90]")
+        stats = thermal.parse_mm_id0(payload, device_key="nano3s")
+        self.assertEqual(stats["netfail_format"], "nano3s_pool_outage_ring")
+        self.assertEqual(stats["pool_outage_history"], [
+            {"disconnected_at_unix_s": 1700000100, "reconnected_at_unix_s": 1700000113},
+            {"disconnected_at_unix_s": 1700000300, "reconnected_at_unix_s": None},
+        ])
+        self.assertIsNone(stats["net_failures_total"])
+        self.assertEqual(stats["pool_disconnect_count"], 42)
+        self.assertEqual(stats["target_temp_reference"], "asic_average")
+        self.assertEqual(stats["fan_control_delta_c"], -9)
+        for other in ("mini3", "q", None):
+            self.assertIsNone(thermal.parse_mm_id0(payload, device_key=other)["pool_outage_history"])
+
+    def test_ambiguous_or_malformed_ring_is_not_guessed(self):
+        for vector, expected in (("0 0 0 0", "unverified"),
+                                 ("0 1700000100 0 0 0 0 0 0", "unverified"),
+                                 ("1700000300 1700000100 0 0 0 0 0 0", "unverified"),
+                                 ("broken0 0 0 0 0 0 0 0", "malformed")):
+            with self.subTest(vector=vector):
+                stats = thermal.parse_mm_id0(f"NETFAIL[{vector}]", device_key="nano3s")
+                self.assertEqual(stats["netfail_format"], expected)
+                self.assertIsNone(stats["pool_outage_history"])
+                self.assertIsNone(stats["net_failures_total"])
+        empty = thermal.parse_mm_id0("NETFAIL[0 0 0 0 0 0 0 0] PFCnt[0]", device_key="nano3s")
+        self.assertEqual(empty["pool_outage_history"], [])
+        self.assertEqual(empty["pool_disconnect_count"], 0)
+
+    def test_setpoint_never_fills_missing_measured_temperature(self):
+        stats = thermal.parse_mm_id0("TarT[80] TAvg[0] TMax[0]", device_key="nano3s")
+        self.assertIsNone(stats["temp_max"])
+        self.assertIsNone(stats["temp_avg"])
+        self.assertIsNone(stats["fan_control_delta_c"])
+        self.assertIsNone(stats["temp"])
+        self.assertIsNone(thermal.parse_mm_id0("TarT[80]")["temp"])
+        self.assertIn("temperature", thermal.evaluate_health({"temp_max": 0})["missing_metrics"])
+
+    def test_duplicate_netfail_is_malformed_not_empty_history(self):
+        stats = thermal.parse_mm_id0("NETFAIL[0 0 0 0 0 0 0 0] NETFAIL[0]", device_key="nano3s")
+        self.assertEqual(stats["netfail_format"], "malformed")
+        self.assertIsNone(stats["pool_outage_history"])
 
 
 if __name__ == "__main__":

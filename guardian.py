@@ -12,12 +12,14 @@ if __package__:
     from .telemetry import SCHEMA_VERSION as TELEMETRY_SCHEMA_VERSION
     from .telemetry import _integer, _number
     from .thermal import (HealthTracker, Miner, _extract_reject_rate, _first_dict_entry,
-                          _valid_response_status, device_key_from_product, utc_timestamp)
+                          _valid_response_status, device_key_from_product, summarize_firmware_diagnostics,
+                          utc_timestamp)
 else:
     from telemetry import SCHEMA_VERSION as TELEMETRY_SCHEMA_VERSION
     from telemetry import _integer, _number
     from thermal import (HealthTracker, Miner, _extract_reject_rate, _first_dict_entry,
-                         _valid_response_status, device_key_from_product, utc_timestamp)
+                         _valid_response_status, device_key_from_product, summarize_firmware_diagnostics,
+                         utc_timestamp)
 
 
 SCHEMA_VERSION = 1
@@ -36,17 +38,6 @@ ISSUE_METRICS = MappingProxyType({
     "rssi": "rssi",
     "temperature": "temperature",
 })
-
-
-def _guardian_stats(model, stats):
-    # The firmware target may govern a different sensor than the measured ASIC maximum.
-    # Keep absolute temperature warnings without treating the target as a safety threshold.
-    stats = {**stats, "target_temp": None}
-    stats["temp_max"] = _number(stats.get("temp_max"), minimum=1, maximum=200)
-    if model == "q":
-        # The raw Q NETFAIL layout and counter semantics are not verified.
-        stats["net_failures_total"] = None
-    return stats
 
 
 class GuardianMiner(Miner):
@@ -103,6 +94,7 @@ class GuardianMonitor:
         self._last_observed = None
         self._invalidated_at = None
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._diagnostics = None
 
     def _update(self, availability, model=None, stats=None, *, observed_at=None, started_at=None):
         if observed_at is not None and (
@@ -116,6 +108,7 @@ class GuardianMonitor:
         if availability == "current" and not model:
             availability = "unsupported"
         if availability != "current":
+            self._diagnostics = None
             if self.state is not None and self.state.availability == "current":
                 self.health = HealthTracker()
             now = self._clock()
@@ -126,7 +119,10 @@ class GuardianMonitor:
             self._last_observed = observed_at
             if self.state is not None and self.state.model != model:
                 self.health = HealthTracker()
-            health = self.health.evaluate(_guardian_stats(model, stats))
+            # Legacy providers may still supply a sum of Q NETFAIL slots.
+            safe_stats = {**stats, "net_failures_total": None} if model == "q" else stats
+            self._diagnostics = summarize_firmware_diagnostics(safe_stats)
+            health = self.health.evaluate(safe_stats)
             state = GuardianState(
                 "current", model, health["status"], health["baseline_state"],
                 tuple(sorted((issue["code"], issue["severity"]) for issue in health["issues"])),
@@ -181,6 +177,10 @@ class GuardianMonitor:
             return self._update("unsupported", observed_at=observed, started_at=started_at)
 
         metrics = snapshot["metrics"]
+        diagnostics = snapshot.get("diagnostics")
+        diagnostics = diagnostics if isinstance(diagnostics, dict) else {}
+        target = _number(diagnostics.get("target_temperature_c"), minimum=1, maximum=200)
+        netfail_format = diagnostics.get("netfail_format")
         minutes = _number(metrics.get("uptime_minutes"))
         mode = metrics.get("work_mode")
         stats = {
@@ -188,7 +188,11 @@ class GuardianMonitor:
             "uptime": round(minutes * 60) if minutes is not None else None,
             "workmode": {"Eco": 0, "Standard": 1, "Super": 2}.get(mode) if isinstance(mode, str) else None,
             "temp_max": _number(metrics.get("asic_max_temperature_c"), minimum=1, maximum=150),
-            "temp": _number(metrics.get("asic_average_temperature_c"), minimum=1, maximum=150),
+            "temp_avg": _number(metrics.get("asic_average_temperature_c"), minimum=1, maximum=150),
+            "target_temp": target,
+            "target_temp_reference": "unverified" if target is not None else None,
+            "netfail_format": netfail_format if netfail_format in ("unverified", "malformed") else "missing",
+            "pf_count": _integer(diagnostics.get("reported_pf_count"), maximum=0xFFFFFFFF),
             "fan_rpms": [_integer(metrics.get(f"fan_{index}_rpm"), maximum=30000) for index in range(1, 5)],
             "fan_error": _integer(metrics.get("fan_error"), maximum=65535),
             "hw_errors": _integer(metrics.get("hardware_errors")),
@@ -207,6 +211,7 @@ class GuardianMonitor:
             "observed_at": self._last_observed.isoformat() if state.availability == "current" else None,
             "baseline_state": state.baseline or None, "missing_metrics": list(state.missing),
             "issues": [{"code": code, "severity": level} for code, level in state.issues],
+            "diagnostics": dict(self._diagnostics) if self._diagnostics is not None else None,
         }
 
 

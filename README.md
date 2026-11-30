@@ -163,10 +163,20 @@ This lets Guardian reject work that started before the target went unavailable
 or was paused. `guardian.ISSUE_METRICS` maps issue codes to the corresponding
 coverage fields for deciding when to clear an alert.
 
-Guardian uses absolute temperature warnings. It does not treat an unverified
-firmware setpoint as an ASIC safety limit, or the raw Avalon Q network counter as
-evidence of a current outage. This does not change the raw telemetry reported by
-other commands.
+### Firmware diagnostics
+
+In the [Canaan Nano 3S reference firmware](https://github.com/Canaan-Creative/Avalon_Nano3s/tree/04c84d312a4e38c1efa437b086bbcb297749e77a),
+`NETFAIL` is a four-entry ring of pool disconnect/reconnect timestamps. `PFCnt`
+counts disconnects since the mining process started. `TarT` is the fan
+controller's setpoint for ASIC average temperature (`TAvg`), not the limit for
+`TMax`. Status shows the difference as `TAvg vs target`. Health warnings use
+absolute measured temperatures independently of the setpoint.
+
+Thermal Key never sums `NETFAIL`. Unknown layouts (including Avalon Q) are
+reported as unverified. The optional Q JSON `diagnostics` section, Guardian
+snapshots, and health JSONL report the fields separately without publishing
+raw outage timestamps. The legacy `net_failures_total` and `thermal_headroom`
+fields may be null; neither a history nor a setpoint proves a current fault.
 
 ## Fleet workflows
 
