@@ -73,9 +73,14 @@ You need Python 3.8+ and the miner IP address.
 git clone https://github.com/mars-llm/thermal-key.git
 cd thermal-key
 
-python3 thermal.py -H 192.168.1.100 status
-python3 thermal.py -H 192.168.1.100 watch
+python3 -m thermal_key avalon -H IP status
+python3 -m thermal_key avalon -H IP watch
 ```
+
+Replace `IP` with your miner's address. To install the `thermal-key` command
+in a Python virtual environment, activate it and run `python3 -m pip install .` from the
+checkout. `python3 -m thermal_key` runs the same CLI without installation.
+Existing script entry points and Python imports remain supported.
 
 ## Screenshots
 
@@ -87,26 +92,26 @@ python3 thermal.py -H 192.168.1.100 watch
 
 | Category | Commands | Notes |
 | --- | --- | --- |
-| Status | `thermal.py -H IP status` | Full device status |
-| Live view | `thermal.py -H IP watch` | Real-time monitoring |
-| Pools | `thermal.py -H IP pools` | List pool configuration |
-| Fan | `thermal.py -H IP fan 80` | 15-100 or `auto` |
-| Mode | `thermal.py -H IP mode 1` | Q: 0=Eco, 1=Standard, 2=Super; Mini 3: 0=Heater, 1=Mining, 2=Night |
-| Frequency | `thermal.py -H IP freq 500` | MHz setting |
-| Mode + level | `thermal.py -H IP work-mode-level 1 2` | Avalon Q combined control |
-| Voltage | `thermal.py -H IP voltage 2250` | Avalon Q PSU voltage (2150-2600 mV) |
-| Solo flag | `thermal.py -H IP solo on` | Avalon Q solo-allowed toggle |
-| Loop | `thermal.py -H IP loop` | Avalon Q loop readout |
-| Timezone | `thermal.py -H IP timezone` | Avalon Q firmware timezone |
-| Q runtime info | `thermal.py -H IP qinfo` | Avalon Q work mode, loop, and PSU info |
-| Pool switch | `thermal.py -H IP switchpool 0` | Activate pool index |
-| Auth | `thermal.py -H IP auth PASSWORD` | Web UI auth cookie (redacted by default) |
-| Recovery | `thermal.py -H IP getauth` | Retrieve auth hash |
-| Raw API | `thermal.py -H IP raw COMMAND` | CGMiner API passthrough |
+| Status | `thermal-key avalon -H IP status` | Full device status |
+| Live view | `thermal-key avalon -H IP watch` | Real-time monitoring |
+| Pools | `thermal-key avalon -H IP pools` | List pool configuration |
+| Fan | `thermal-key avalon -H IP fan 80` | 15-100 or `auto` |
+| Mode | `thermal-key avalon -H IP mode 1` | Q: 0=Eco, 1=Standard, 2=Super; Mini 3: 0=Heater, 1=Mining, 2=Night |
+| Frequency | `thermal-key avalon -H IP freq 500` | MHz setting |
+| Mode + level | `thermal-key avalon -H IP work-mode-level 1 2` | Avalon Q combined control |
+| Voltage | `thermal-key avalon -H IP voltage 2250` | Avalon Q PSU voltage (2150-2600 mV) |
+| Solo flag | `thermal-key avalon -H IP solo on` | Avalon Q solo-allowed toggle |
+| Loop | `thermal-key avalon -H IP loop` | Avalon Q loop readout |
+| Timezone | `thermal-key avalon -H IP timezone` | Avalon Q firmware timezone |
+| Q runtime info | `thermal-key avalon -H IP qinfo` | Avalon Q work mode, loop, and PSU info |
+| Pool switch | `thermal-key avalon -H IP switchpool 0` | Activate pool index |
+| Auth | `thermal-key avalon -H IP auth` | Local SecretSpec keyring; reports acknowledgement only |
+| Recovery | `thermal-key avalon -H IP getauth` | Retrieve auth hash |
+| Raw API | `thermal-key avalon -H IP raw COMMAND` | CGMiner API passthrough |
 
 ## JSON telemetry
 
-`python3 telemetry.py --host 192.0.2.10` reads one Avalon Q snapshot using
+`thermal-key telemetry --backend avalon-q --host IP` reads one Avalon Q snapshot using
 `version`, `litestats`, and `summary`. The JSON schema includes firmware/API
 versions, hash rate in TH/s, uptime in minutes, work mode, operating state,
 temperatures, four fan speeds, fan percentage, and share/error counters.
@@ -116,7 +121,7 @@ This command does not change device settings.
 
 ### Mujina telemetry (beta)
 
-`python3 mujina_telemetry.py` reads one JSON snapshot from Mujina's
+`thermal-key telemetry --backend mujina` reads one JSON snapshot from Mujina's
 [`GET /api/v0/miner` endpoint](https://github.com/256foundation/mujina/blob/4444484cfba8fbd03cfb371b75a79a2c4ccc1611/docs/api.md)
 on localhost, port 7785. Override the port with
 `--port`, or use `--host` with a private IP only on a trusted network.
@@ -126,17 +131,19 @@ The snapshot reports hash rate, uptime, pause state, submitted shares and
 per-board fan, temperature and power readings. Submitted shares aren't
 accepted shares, and missing readings are `null`. This client neither sends
 control commands nor reports pool URLs or board serial numbers. It exits
-with code 1 if there is no valid snapshot.
+with code 1 if there is no valid snapshot. Fleet Guardian currently monitors
+Avalon devices only.
 
 ## Reliability and safety flags
 
-Use these global flags with any command:
+Use these flags before the `thermal-key avalon` subcommand, for example
+`thermal-key avalon --retries 2 -H IP status`:
 
 - `--retries 2` retry transient network failures for read-only/idempotent probes
 - `--backoff-ms 200` initial retry backoff in milliseconds
 - `--jitter-pct 20` randomize retry delay
 - `--log-jsonl PATH` append structured run events (schema version `1`)
-- `--show-secrets` print full auth/hash/cookie values (default is redacted)
+- `--show-secrets` show full recovery values (redacted by default; unavailable for SecretSpec auth)
 
 For mutating multi-host commands, Thermal Key runs a `version` preflight by default and skips hosts that do not respond successfully. This checks connectivity, not whether a setting is safe or supported.
 Use `--no-preflight` to disable this behavior.
@@ -153,7 +160,7 @@ Hashrate drift needs a baseline. `watch` shows `calibrating` while learning from
 ## Fleet Guardian
 
 ```bash
-python3 guardian.py --host 192.0.2.10 --host 192.0.2.11
+thermal-key guardian --host 192.0.2.10 --host 192.0.2.11
 ```
 
 Guardian queries each Avalon miner without changing its settings. It prints a
@@ -195,27 +202,42 @@ fields may be null; neither a history nor a setpoint proves a current fault.
 ## Fleet workflows
 
 ```bash
-python3 thermal.py -H 192.168.1.100,192.168.1.101,192.168.1.102 status
+thermal-key avalon -H 192.0.2.10,192.0.2.11,192.0.2.12 status
 ```
 
 ```
 HOST             HASHRATE   TEMP   FAN  POWER   M  UPTIME
 ----------------------------------------------------------------------
-192.168.1.100      40.1 TH/s   63C  100%  1215W   M  2h 15m
-192.168.1.101      39.8 TH/s   61C  100%  1210W   M  5h 30m
-192.168.1.102      OFFLINE
+192.0.2.10        40.1 TH/s   63C  100%  1215W   M  2h 15m
+192.0.2.11        39.8 TH/s   61C  100%  1210W   M  5h 30m
+192.0.2.12        OFFLINE
 ```
 
 ## Web UI auth and recovery
 
+Only `thermal-key avalon ... auth` needs SecretSpec (0.21.1 or later) and
+an OS keyring. From the checkout, provision the Avalon web password interactively:
+
+```bash
+secretspec --file thermal_key/secretspec.toml --reason "Set local Avalon web password" \
+  set MINER_WEB_PASSWORD --provider keyring --profile default
+thermal-key avalon -H IP auth
+```
+
+The command targets one explicit private or loopback IPv4 address and uses one
+stored password. It won't proceed if the keyring entry is unavailable. It
+reports whether the miner acknowledged authentication without fetching or
+printing a web session cookie. The legacy `thermal.py` auth form remains
+available for existing integrations but accepts a password in its arguments.
+
 If you are locked out of the web UI, you can retrieve the auth hash with:
 
 ```bash
-thermal.py -H IP getauth
+thermal-key avalon -H IP getauth
 ```
 
-Sensitive values are redacted by default in `auth` and `getauth` output.
-Use `--show-secrets` only when you need the full values in terminal history.
+Sensitive recovery values are redacted by default. Use `--show-secrets` only
+when you can protect the terminal output.
 
 Then use the optional recovery helper:
 

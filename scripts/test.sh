@@ -15,6 +15,7 @@ test_modules=(
   tests.test_guardian
   tests.test_nano3s_profile
   tests.test_mujina_telemetry
+  tests.test_unified_cli
 )
 
 if [[ $# -eq 0 ]]; then

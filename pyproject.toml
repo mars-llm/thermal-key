@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "thermal-key"
+version = "0.5.0.dev0"
+description = "Local-first miner control and telemetry"
+readme = "README.md"
+requires-python = ">=3.8"
+
+[project.scripts]
+thermal-key = "thermal_key.cli:main"
+
+[tool.setuptools]
+packages = ["thermal_key"]
+py-modules = ["thermal", "telemetry", "mujina_telemetry", "guardian", "nano3s_profile", "pool_management", "password"]
+
+[tool.setuptools.package-data]
+thermal_key = ["secretspec.toml"]

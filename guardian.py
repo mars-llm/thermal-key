@@ -227,12 +227,19 @@ class TargetMonitor(GuardianMonitor):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    configure_cli(parser)
+    return run_cli(parser.parse_args(argv), parser)
+
+
+def configure_cli(parser):
     parser.add_argument("--host", action="append", required=True, help="Miner host; repeat for each target")
     parser.add_argument("--port", type=int, default=4028)
     parser.add_argument("--timeout", type=float, default=3, help="Seconds per telemetry request")
     parser.add_argument("--interval", type=int, default=15, help="Seconds between rounds")
     parser.add_argument("--once", action="store_true", help="Poll each target once and exit")
-    args = parser.parse_args(argv)
+
+
+def run_cli(args, parser):
     if not (1 <= args.port <= 65535 and 0 < args.timeout <= 10 and args.interval >= 1):
         parser.error("require port 1-65535, timeout >0 and <=10, and interval >=1")
     hosts = tuple(dict.fromkeys(host.strip() for host in args.host))

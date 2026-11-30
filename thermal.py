@@ -1177,12 +1177,18 @@ class Miner:
             "cookie": auth + webpass[:24],
         }
 
+    def _submit_web_auth(self, creds: Dict[str, str]) -> CommandResult:
+        return self.submit_command("ascset", f"0,qr_auth,{creds['auth']},{creds['verify']}")
+
+    def request_web_auth(self, password: str) -> CommandResult:
+        """Submit authentication once without fetching a browser session."""
+        return self._submit_web_auth(self.compute_auth(password))
+
     def web_auth(self, password: str, creds: Optional[Dict[str, str]] = None) -> Optional[str]:
         """Authenticate and return session cookie."""
         creds = creds or self.compute_auth(password)
-        auth_result = self.submit_command("ascset", f"0,qr_auth,{creds['auth']},{creds['verify']}")
+        auth_result = self._submit_web_auth(creds)
         if auth_result.outcome is not CommandOutcome.DEVICE_REPORTED_SUCCESS:
-            # Firmware rejection messages may echo the submitted auth parameters.
             if auth_result.outcome is not CommandOutcome.DEVICE_REPORTED_FAILURE:
                 print_err(auth_result.failure_message)
             return None
@@ -1600,6 +1606,24 @@ def do_disablepool(m: Miner, args):
 
 
 def do_auth(m: Miner, args):
+    if getattr(args, "secret_backed", False):
+        try:
+            result = m.request_web_auth(args.password)
+        except Exception:
+            # Keep secret-derived data and raw device messages out of the CLI and logs.
+            print_err("authentication was not confirmed; check the miner before trying again")
+            return False
+        if result.outcome is CommandOutcome.DEVICE_REPORTED_SUCCESS:
+            print_ok("miner acknowledged web authentication")
+            return True
+        message = {
+            CommandOutcome.NOT_SENT: "authentication command not sent",
+            CommandOutcome.OUTCOME_UNKNOWN: "authentication outcome unknown; check the miner before trying again",
+            CommandOutcome.DEVICE_REPORTED_FAILURE: "miner rejected authentication",
+        }[result.outcome]
+        print_err(message)
+        return False
+
     try:
         show_secrets = getattr(args, "show_secrets", False)
         creds = m.compute_auth(args.password)
@@ -1748,7 +1772,7 @@ class ThreadLocalOutput:
             self.local.stream = previous
 
 
-def main():
+def main(argv=None):
     prog = os.path.basename(sys.argv[0]) if sys.argv else 'thermal'
     parser = argparse.ArgumentParser(
         prog=prog,
@@ -1796,6 +1820,11 @@ Fleet management (multiple hosts):
   thermal -H miners.txt fan 100
 """)
 
+    configure_cli(parser)
+    return run_cli(parser.parse_args(argv), parser)
+
+
+def configure_cli(parser, *, legacy_password=True):
     parser.add_argument('-H', '--host', metavar='IP', help='Miner IP(s): single, comma-separated, or file path')
     parser.add_argument('-p', '--port', type=int, default=4028, help='API port (default: 4028)')
     parser.add_argument('-j', '--parallel', type=int, default=10, metavar='N', help='Max parallel connections (default: 10)')
@@ -1841,8 +1870,10 @@ Fleet management (multiple hosts):
     dp = sub.add_parser('disablepool', help='Disable pool')
     dp.add_argument('id', type=int, help='Pool ID')
 
-    au = sub.add_parser('auth', help='Web authentication')
-    au.add_argument('password', help='Device password')
+    auth_help = 'Web authentication' if legacy_password else 'Web authentication via the local SecretSpec keyring'
+    au = sub.add_parser('auth', help=auth_help, description=auth_help)
+    if legacy_password:
+        au.add_argument('password', help='Device password')
     sub.add_parser('getauth', help='Get auth hash for recovery')
 
     ra = sub.add_parser('raw', help='Raw CGMiner command')
@@ -1852,8 +1883,8 @@ Fleet management (multiple hosts):
     asc.add_argument('param', help="e.g. '0,fan-spd,80'")
     sub.add_parser('ascset-help', help='List ascset commands')
 
-    args = parser.parse_args()
 
+def run_cli(args, parser, *, resolve_password=None):
     if not args.cmd:
         parser.print_help()
         sys.exit(0)
@@ -1879,7 +1910,18 @@ Fleet management (multiple hosts):
         print("error: -H/--host required", file=sys.stderr)
         sys.exit(1)
 
-    hosts = list(dict.fromkeys(parse_hosts(args.host)))
+    if args.cmd == "auth" and resolve_password is not None:
+        if args.show_secrets:
+            parser.error("--show-secrets is not available for SecretSpec authentication")
+        try:
+            host, args.password = resolve_password(args.host)
+        except ValueError as error:
+            print_err(str(error))
+            return 1
+        hosts = [host]
+        args.secret_backed = True
+    else:
+        hosts = list(dict.fromkeys(parse_hosts(args.host)))
     if not hosts:
         print("error: no valid hosts specified", file=sys.stderr)
         sys.exit(1)

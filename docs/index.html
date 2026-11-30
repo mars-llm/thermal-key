@@ -602,7 +602,7 @@
       </div>
       <div class="stat">
         <strong>Recovery tools</strong>
-        <span>Auth cookie generation and hash retrieval built in.</span>
+        <span>Keyring-backed web authentication and hash retrieval.</span>
       </div>
     </section>
 
@@ -612,7 +612,7 @@
       <div class="feature-grid">
         <div class="feature">
           <h3>Monitor</h3>
-          <p>Check hashrate, temperature, and power. Read-only JSON snapshots are available for Avalon Q. Missing readings make the health score unavailable; detected alerts still show.</p>
+          <p>Check hashrate, temperature, and power. Read-only JSON snapshots are available for Avalon Q and Mujina (beta). Missing readings make the health score unavailable; detected alerts still show.</p>
         </div>
         <div class="feature">
           <h3>Control</h3>
@@ -628,7 +628,7 @@
         </div>
         <div class="feature">
           <h3>Recover</h3>
-          <p>Generate auth cookies and retrieve hashes if the web UI locks you out.</p>
+          <p>Authenticate with a password saved in your local keyring, or retrieve an auth hash for recovery.</p>
         </div>
       </div>
     </section>
@@ -662,71 +662,70 @@
 
     <section id="quickstart" class="section">
       <h2>Quick start</h2>
-      <p>Install once, then control any miner on your network.</p>
+      <p>Run from the checkout without installing. Replace IP with your miner's address.</p>
       <div class="code">
         <pre>git clone https://github.com/mars-llm/thermal-key.git
 cd thermal-key
 
-python3 thermal.py -H 192.168.1.100 status
-python3 thermal.py -H 192.168.1.100 watch</pre>
+python3 -m thermal_key avalon -H IP status
+python3 -m thermal_key avalon -H IP watch</pre>
       </div>
+      <p>To install <code>thermal-key</code>, activate a Python virtual environment and run <code>python3 -m pip install .</code>.</p>
     </section>
 
     <section id="commands" class="section">
       <h2>Command map</h2>
-      <p>Daily controls in a single script. Use one IP or a fleet list.</p>
+      <p>One command for Avalon controls, read-only telemetry, and fleet monitoring.</p>
       <div class="command-grid">
         <div class="command">
           <h4>Status + Pools</h4>
-          <code>thermal.py -H IP status
-thermal.py -H IP pools</code>
+          <code>thermal-key avalon -H IP status<br>
+thermal-key avalon -H IP pools</code>
         </div>
         <div class="command">
           <h4>Fan + Mode</h4>
-          <code>thermal.py -H IP fan 80
-thermal.py -H IP mode 1</code>
+          <code>thermal-key avalon -H IP fan 80<br>
+thermal-key avalon -H IP mode 1</code>
         </div>
         <div class="command">
           <h4>Performance</h4>
-          <code>thermal.py -H IP freq 500
-thermal.py -H IP level 3</code>
+          <code>thermal-key avalon -H IP freq 500<br>
+thermal-key avalon -H IP level 3</code>
         </div>
         <div class="command">
           <h4>Fleet</h4>
-          <code>thermal.py -H ip1,ip2,ip3 reboot
-thermal.py -H miners.txt status</code>
+          <code>thermal-key avalon -H miners.txt status<br>
+thermal-key guardian --host IP</code>
         </div>
         <div class="command">
           <h4>Reliability</h4>
-          <code>thermal.py --retries 2 --backoff-ms 200 --jitter-pct 20 -H IP status
-thermal.py --log-jsonl run.jsonl -H ip1,ip2 mode 2
-thermal.py --no-preflight -H ip1,ip2 fan 80</code>
+          <code>thermal-key avalon --retries 2 -H IP status<br>
+thermal-key avalon --log-jsonl run.jsonl -H IP status</code>
         </div>
         <div class="command">
           <h4>Auth + Recovery</h4>
-          <code>thermal.py -H IP auth PASS
-thermal.py -H IP getauth</code>
+          <p>Set up the local SecretSpec keyring before authenticating.</p>
+          <code>thermal-key avalon -H IP auth<br>
+thermal-key avalon -H IP getauth</code>
         </div>
         <div class="command">
           <h4>Avalon Q Controls</h4>
           <p>Q modes: 0 = Eco, 1 = Standard, 2 = Super.</p>
-          <code>thermal.py -H IP work-mode-level 1 2
-thermal.py -H IP voltage 2250
-thermal.py -H IP solo on
-thermal.py -H IP loop
-thermal.py -H IP timezone
-thermal.py -H IP qinfo</code>
+          <code>thermal-key avalon -H IP work-mode-level 1 2<br>
+thermal-key avalon -H IP voltage 2250<br>
+thermal-key avalon -H IP solo on<br>
+thermal-key avalon -H IP qinfo</code>
         </div>
         <div class="command">
-          <h4>Avalon Q JSON Telemetry</h4>
-          <p>Hashrate, uptime in minutes, temperatures, fans, work mode, and share counters. Missing optional readings are null.</p>
-          <code>python3 telemetry.py --host IP
-python3 telemetry.py --host IP --timeout 3</code>
+          <h4>JSON Telemetry</h4>
+          <p>Read-only snapshots for Avalon Q and Mujina (beta). Missing optional readings are null.</p>
+          <code>thermal-key telemetry --backend avalon-q --host IP<br>
+thermal-key telemetry --backend mujina</code>
         </div>
         <div class="command">
           <h4>Raw API</h4>
-          <code>thermal.py -H IP raw COMMAND
-thermal.py -H IP ascset "0,..."</code>
+          <code>thermal-key avalon -H IP raw COMMAND<br>
+thermal-key avalon -H IP ascset "0,..."</code>
         </div>
       </div>
     </section>
@@ -738,7 +737,7 @@ thermal.py -H IP ascset "0,..."</code>
         <strong>CGMiner API warning</strong>
         <span>The CGMiner API on port 4028 has no authentication. Anyone on your network can control your miner.</span>
         <span>Recommended: isolate miners on a VLAN, firewall port 4028, and use strong web UI passwords.</span>
-        <span>Auth and recovery commands redact sensitive hashes/cookies by default. Use <code>--show-secrets</code> only when needed.</span>
+        <span>SecretSpec auth does not print credentials or cookies. Recovery commands redact sensitive hashes by default.</span>
         <span>Recovery prints candidate passwords. A hash match does not prove the original password; verify it before relying on it.</span>
       </div>
     </section>
