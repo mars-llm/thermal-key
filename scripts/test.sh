@@ -13,6 +13,7 @@ test_modules=(
   tests.test_telemetry
   tests.test_pool_management
   tests.test_guardian
+  tests.test_nano3s_profile
 )
 
 if [[ $# -eq 0 ]]; then
