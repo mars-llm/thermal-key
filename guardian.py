@@ -92,16 +92,20 @@ class GuardianMonitor:
         self.health = HealthTracker()
         self.state = None
         self._last_observed = None
+        self._last_request_started = None
         self._invalidated_at = None
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._diagnostics = None
 
     def _update(self, availability, model=None, stats=None, *, observed_at=None, started_at=None):
-        if observed_at is not None and (
-            (self._last_observed is not None and observed_at <= self._last_observed)
-            or (self._invalidated_at is not None and (started_at or observed_at) <= self._invalidated_at)
-        ):
-            return None
+        request_started = started_at or observed_at
+        if request_started is not None:
+            # A late reply can have a newer completion timestamp than a newer poll.
+            if ((self._last_request_started is not None and request_started <= self._last_request_started)
+                    or (observed_at is not None and self._last_observed is not None and observed_at <= self._last_observed)
+                    or (self._invalidated_at is not None and request_started <= self._invalidated_at)):
+                return None
+            self._last_request_started = request_started
         model = model if model in SUPPORTED_MODELS else ""
         if availability == "current" and not stats:
             availability = "unavailable"
@@ -117,6 +121,8 @@ class GuardianMonitor:
         else:
             observed_at = observed_at or self._clock()
             self._last_observed = observed_at
+            if request_started is None:
+                self._last_request_started = observed_at
             if self.state is not None and self.state.model != model:
                 self.health = HealthTracker()
             # Legacy providers may still supply a sum of Q NETFAIL slots.

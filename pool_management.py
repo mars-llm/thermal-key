@@ -15,6 +15,7 @@ else:
     from thermal import CommandOutcome, Miner, _valid_response_status
 
 POOL_ORDER = ("Ocean", "Braiins", "CKPool EU")
+LOCAL_NETWORKS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
 POOL_ENDPOINTS = {
     "Ocean": "stratum+tcp://mine.ocean.xyz:3334",
     "Braiins": "stratum+tcp://stratum.braiins.com:3333",
@@ -230,16 +231,20 @@ class NerdQXPoolController:
         self.gate_status = gate_status
         try:
             base = settings["url"].rstrip("/")
+            if any(char.isspace() or ord(char) < 32 or char in "%?#" for char in base):
+                raise ValueError
             parsed = urlsplit(base)
             local_host = ipaddress.ip_address(parsed.hostname)
             port = parsed.port
         except (TypeError, ValueError, AttributeError, KeyError):
             raise TelemetryError("NerdQX API must use a plain local HTTP base URL") from None
-        if (parsed.scheme != "http" or local_host is None or not local_host.is_private
-                or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment
+        if (parsed.scheme != "http" or not (local_host.is_loopback or any(local_host in net for net in LOCAL_NETWORKS))
+                or parsed.username is not None or parsed.password is not None
                 or port == 0
                 or parsed.path not in ("", "/")):
             raise TelemetryError("NerdQX API must use a plain local HTTP base URL")
+        authority = f"[{local_host}]" if local_host.version == 6 else str(local_host)
+        base = f"http://{authority}" if port is None else f"http://{authority}:{port}"
         self.info_url = f"{base}/api/system/info"
         self.update_url = f"{base}/api/system"
 
@@ -261,8 +266,8 @@ class NerdQXPoolController:
                 if len(body) > 65536:
                     raise TelemetryError("NerdQX API response exceeded its size limit")
                 result = json.loads(body) if body else {}
-        except (OSError, URLError, ValueError, json.JSONDecodeError) as error:
-            raise TelemetryError("NerdQX pool API request failed; no retry was made") from error
+        except (OSError, URLError, ValueError, RecursionError):
+            raise TelemetryError("NerdQX pool API request failed; no retry was made") from None
         if not isinstance(result, dict):
             raise TelemetryError("NerdQX API returned invalid data")
         return result

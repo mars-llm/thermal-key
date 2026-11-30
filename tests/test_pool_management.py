@@ -354,8 +354,9 @@ class PoolManagementTests(unittest.TestCase):
         request.assert_called_once()
 
     def test_nerdqx_rejects_malformed_url_and_wrong_mode_before_write(self):
-        for url in ("http://@10.0.0.1", "http://10.0.0.1:65536", "http://10.0.0.1:0"):
-            with self.assertRaises(TelemetryError):
+        for url in ("http://@10.0.0.1", "http://10.0.0.1:65536", "http://10.0.0.1:0",
+                    "http://192.0.2.10", "http://[fe80::1]", "http://0.0.0.0", "http://10.0.0.1\t"):
+            with self.subTest(url=url), self.assertRaises(TelemetryError):
                 pools.NerdQXPoolController({"url": url}, lambda: None)
         controller = pools.NerdQXPoolController({"url": "http://10.0.0.1"}, lambda: None)
         controller._request = Mock(return_value={"deviceModel": "NerdQX", "stratum": {"poolMode": False}})
@@ -363,6 +364,21 @@ class PoolManagementTests(unittest.TestCase):
             controller.apply(pools.nerdqx_pool_credentials(self.credentials, "nerdqx"))
         self.assertEqual(caught.exception.outcome, pools.PoolOutcome.NOT_SENT)
         controller._request.assert_called_once_with(controller.info_url)
+
+    def test_nerdqx_supports_canonical_local_ipv6_endpoint(self):
+        controller = pools.NerdQXPoolController({"url": "http://[FD00:0:0::1]:8080/"}, lambda: None)
+        self.assertEqual(controller.info_url, "http://[fd00::1]:8080/api/system/info")
+
+    def test_nerdqx_treats_deeply_nested_reply_as_failed_without_retry(self):
+        controller = pools.NerdQXPoolController({"url": "http://127.0.0.1"}, lambda: None)
+        with patch("urllib.request.OpenerDirector.open") as request, \
+                patch.object(pools.json, "loads", side_effect=RecursionError):
+            reply = request.return_value.__enter__.return_value
+            reply.status = 200
+            reply.read.return_value = b"[]"
+            with self.assertRaisesRegex(TelemetryError, "no retry was made"):
+                controller._request(controller.info_url)
+        request.assert_called_once()
 
 
 if __name__ == "__main__":

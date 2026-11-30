@@ -84,6 +84,19 @@ class GuardianTests(unittest.TestCase):
                 self.assertEqual(fresh["availability"], "current")
                 self.assertEqual(fresh["baseline_state"], "calibrating")
 
+    def test_older_request_cannot_replace_newer_q_sample_even_if_it_finishes_later(self):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        monitor = GuardianMonitor(1, clock=lambda: start + timedelta(seconds=10))
+        monitor.observe_telemetry(q_snapshot(5), started_at=start + timedelta(seconds=3))
+        self.assertIsNone(monitor.observe_telemetry(q_snapshot(7, hashrate_th_s=1),
+                                                   started_at=start + timedelta(seconds=2)))
+        self.assertEqual(list(monitor.health.samples), [50])
+        self.assertEqual(monitor.snapshot()["observed_at"], "2026-01-01T00:00:05+00:00")
+
+        # A newer request may already have been in flight when the prior one finished.
+        monitor.observe_telemetry(q_snapshot(8, hashrate_th_s=45), started_at=start + timedelta(seconds=4))
+        self.assertEqual(list(monitor.health.samples), [50, 45])
+
     def test_issue_metric_lookup_stays_in_sync_with_health_rules(self):
         self.assertEqual(set(ISSUE_METRICS), set(HEALTH_SCORE_PENALTIES))
         self.assertEqual(ISSUE_METRICS["latency"], "latency")
