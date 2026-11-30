@@ -178,6 +178,9 @@ class PoolManagementTests(unittest.TestCase):
             "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "Pool set error: userpass err"}],
         }), "status E, code 132, category authentication_password")
         self.assertEqual(pools._safe_acknowledgement({
+            "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "Pool set error: The user password length is too long."}],
+        }), "status E, code 132, category parameter")
+        self.assertEqual(pools._safe_acknowledgement({
             "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "invalid parameter"}],
         }), "status E, code 132, category parameter")
         self.assertEqual(pools._safe_acknowledgement({
@@ -189,6 +192,40 @@ class PoolManagementTests(unittest.TestCase):
         self.assertEqual(pools._safe_acknowledgement({
             "STATUS": [{"STATUS": "E", "Code": 132, "Msg": "Pool set error: The pool set error"}],
         }), "status E, code 132, category firmware_storage")
+
+    def test_canaan_staging_never_changes_runtime_priorities_on_stale_slots(self):
+        coordinator = SimpleNamespace(settings={"host": "miner.invalid", "port": 4028,
+                                                "timeout": 1}, gate_status=lambda: None)
+        controller = pools.CanaanPoolController(coordinator, {
+            "model": "Avalon Mini 3", "worker": "mini3", "web_username": "admin",
+            "web_password": "local-secret",
+        })
+        desired = pools.pool_credentials(self.credentials, "mini3")
+        acknowledgement = {"STATUS": [{
+            "STATUS": "S", "Code": 133, "Msg": "Worker is private. Please reboot miner to make config work.",
+        }]}
+        with patch.object(controller.miner, "cmd", side_effect=[
+            acknowledgement, acknowledgement, acknowledgement, canaan_slots([("old", "old")] * 3),
+        ]) as send:
+            with self.assertRaisesRegex(pools.PoolOperationError, "activation not verified") as caught:
+                controller.apply(desired)
+        self.assertNotIn("Worker is private", str(caught.exception))
+        self.assertEqual([call.args[0] for call in send.call_args_list], ["setpool"] * 3 + ["pools"])
+
+    def test_canaan_does_not_write_priority_when_it_already_matches(self):
+        coordinator = SimpleNamespace(settings={"host": "miner.invalid", "port": 4028,
+                                                "timeout": 1}, gate_status=lambda: None)
+        controller = pools.CanaanPoolController(coordinator, {
+            "model": "Avalon Q", "worker": "avalonq", "web_username": "admin",
+            "web_password": "local-secret",
+        })
+        desired = pools.pool_credentials(self.credentials, "avalonq")
+        applied = canaan_slots([(row[1], row[2]) for row in desired])
+        with patch.object(controller.miner, "cmd", side_effect=[
+            response("SETPOOL", []), response("SETPOOL", []), response("SETPOOL", []), applied,
+        ]) as send:
+            self.assertEqual(controller.apply(desired), pools.POOL_ORDER)
+        self.assertEqual([call.args[0] for call in send.call_args_list], ["setpool"] * 3 + ["pools"])
 
     def test_canaan_preflight_error_identifies_safe_checkpoint(self):
         coordinator = SimpleNamespace(settings={"host": "miner.invalid", "port": 4028,

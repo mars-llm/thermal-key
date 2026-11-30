@@ -4,7 +4,7 @@ import ipaddress
 import json
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 if __package__:
     from .telemetry import TelemetryError
@@ -50,11 +50,15 @@ def _safe_acknowledgement(response):
         if type(code) is not int or not 0 <= code <= 65535:
             code = None
         message = message.casefold() if isinstance(message, str) else ""
-        message = message.removeprefix("pool set error:").strip()
+        prefix = "pool set error:"
+        if message.startswith(prefix):
+            message = message[len(prefix):].strip()
         if "username err" in message:
             category = "authentication_username"
         elif "userpass err" in message:
             category = "authentication_password"
+        elif message.endswith("length is too long."):
+            category = "parameter"
         elif any(word in message for word in (
             "password", "auth", "credential", "permission", "denied", "login",
         )):
@@ -185,7 +189,7 @@ class NerdQXPoolController:
                 def redirect_request(self, *_args, **_kwargs):
                     return None
 
-            with build_opener(NoRedirect).open(request, timeout=5) as response:
+            with build_opener(ProxyHandler({}), NoRedirect).open(request, timeout=5) as response:
                 if response.status not in {200, 204}:
                     raise TelemetryError("NerdQX did not confirm the pool API request")
                 body = response.read(65537)
@@ -333,6 +337,7 @@ class CanaanPoolController:
     def apply(self, slot_settings):
         validate_miner_settings(self.settings)
         local_user, local_password = self.settings["web_username"], self.settings["web_password"]
+        activation_pending = False
         # Stage fallbacks before replacing the working primary slot.
         for index in (1, 2, 0):
             if self.coordinator.gate_status() is not None:
@@ -345,6 +350,16 @@ class CanaanPoolController:
                 raise PoolOperationError(f"setpool slot {index}", error) from None
             if not isinstance(response, dict) or not _valid_response_status(response, required=True):
                 raise PoolOperationError(f"setpool slot {index} acknowledgement", acknowledgement=response)
+            activation_pending |= any(
+                entry.get("Code") == 133 and entry.get("STATUS") == "S"
+                and isinstance(entry.get("Msg"), str) and "please reboot miner" in entry["Msg"].casefold()
+                for entry in response["STATUS"]
+            )
+        if self.coordinator.gate_status() is not None:
+            raise TelemetryError("Miner power or monitoring changed during pool configuration")
+        readback = self._read_applied_slots(slot_settings, activation_pending)
+        if all(readback[index][2] == index for index in range(3)):
+            return tuple(slot[0] for slot in slot_settings)
         if self.coordinator.gate_status() is not None:
             raise TelemetryError("Miner power or monitoring changed during pool configuration")
         try:
@@ -353,14 +368,23 @@ class CanaanPoolController:
             raise PoolOperationError("poolpriority command", error) from None
         if not isinstance(priority, dict) or not _valid_response_status(priority, required=True):
             raise PoolOperationError("poolpriority acknowledgement", acknowledgement=priority)
+        readback = self._read_applied_slots(slot_settings, False)
+        if any(readback[index][2] != index for index in range(3)):
+            raise PoolOperationError("pool priority readback mismatch")
+        return tuple(slot[0] for slot in slot_settings)
+
+    def _read_applied_slots(self, slot_settings, activation_pending):
         try:
             readback = self.read_slots()
         except (TelemetryError, OSError, ValueError) as error:
             raise PoolOperationError("pool slot readback", error) from None
-        if any(readback[index] != (slot_settings[index][1], slot_settings[index][2], index)
-               for index in range(3)):
+        if self.coordinator.gate_status() is not None:
+            raise TelemetryError("Miner power or monitoring changed during pool readback")
+        if any(readback[index][:2] != slot_settings[index][1:3] for index in range(3)):
+            if activation_pending:
+                raise PoolOperationError("firmware acknowledged slots; miner restart requested, activation not verified")
             raise PoolOperationError("pool slot readback mismatch")
-        return tuple(slot[0] for slot in slot_settings)
+        return readback
 
 
 def apply_pool_plan(canaan_controllers, miner_settings, values, nerdqx_controller, nerdqx_desired):
