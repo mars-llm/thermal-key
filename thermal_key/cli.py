@@ -11,6 +11,7 @@ import telemetry
 import thermal
 
 from .access import resolve_avalon_password
+from . import nano3s
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,10 @@ def main(argv=None):
     avalon = commands.add_parser("avalon", help="Avalon status, watch, and controls")
     thermal.configure_cli(avalon, legacy_password=False)
     avalon.set_defaults(handler=_run_avalon, command_parser=avalon)
+
+    nano = commands.add_parser("nano3s", help="Nano 3S capabilities and verified operator settings")
+    nano3s.configure_cli(nano)
+    nano.set_defaults(handler=nano3s.run_cli)
 
     snapshot = commands.add_parser("telemetry", help="One read-only JSON snapshot")
     snapshot.add_argument("--backend", choices=tuple(BACKENDS), required=True)

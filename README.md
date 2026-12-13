@@ -109,6 +109,52 @@ Existing script entry points and Python imports remain supported.
 | Recovery | `thermal-key avalon -H IP getauth` | Retrieve auth hash |
 | Raw API | `thermal-key avalon -H IP raw COMMAND` | CGMiner API passthrough |
 
+## Nano 3S settings
+
+The Nano 3S command compares the device's advertised options with the
+[published Canaan reference](https://github.com/Canaan-Creative/Avalon_Nano3s/tree/04c84d312a4e38c1efa437b086bbcb297749e77a).
+Both of these commands only read:
+
+```bash
+thermal-key nano3s --host IP capabilities
+thermal-key nano3s --host IP settings
+```
+
+`settings` distinguishes the active work profile (Low, Medium or High) from the
+operating state and reports the measured ASIC maximum temperature, work level,
+display status, and lighting settings when the firmware supplies them. The
+reference supports reporting Standby but does not expose a documented
+standby or wake command over CGMiner or the web interface. Low still mines.
+
+To apply a setting, copy the exact firmware version reported by
+`capabilities` and explicitly opt in:
+
+```bash
+thermal-key nano3s --host IP set --firmware FIRMWARE --apply work-mode Low
+thermal-key nano3s --host IP set --firmware FIRMWARE --apply led-mode dark
+```
+
+| Setting | Values |
+| --- | --- |
+| `work-mode` | `Low`, `Medium`, or `High` |
+| `work-level` | `LEVEL`, within the limits enforced by the firmware for the active profile |
+| `work-mode-level` | `MODE LEVEL`, subject to the firmware's combined-mode and level limits |
+| `fan` | `auto` or 15-100 percent |
+| `led-mode` | `day` or `dark` |
+| `day-led` | `EFFECT BRIGHTNESS TEMPERATURE RED GREEN BLUE`; effect 0-5, brightness and the raw temperature field 0-100, RGB channels 0-255; requires day mode |
+| `night-lamp` | `on DURATION` or `off DURATION`; raw firmware duration 0-65535; requires dark mode |
+| `filter-clean` | No arguments; acknowledge physical filter maintenance |
+
+The CLI checks model, firmware, and advertised support before writing. It
+confirms profile and day LED changes by readback. Fan, night lamp, and filter
+maintenance report acknowledgement separately when there is no verified
+configuration readback. Uncertain writes are not retried. Use
+`capabilities` to see which options are read-only, vendor-managed, or
+reported by the device but not mapped by Thermal Key. In particular, factory
+and account operations, undocumented display selectors, signed wallpaper
+uploads, and low-level voltage and clock tuning are not part of this typed
+settings interface.
+
 ## JSON telemetry
 
 `thermal-key telemetry --backend avalon-q --host IP` reads one Avalon Q snapshot using
