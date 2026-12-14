@@ -17,6 +17,7 @@ test_modules=(
   tests.test_nano3s_settings
   tests.test_thermal_ramp
   tests.test_mujina_telemetry
+  tests.test_bitaxe
   tests.test_unified_cli
 )
 

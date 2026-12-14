@@ -1,7 +1,7 @@
 <h1 align="center">Thermal Key</h1>
 
 <p align="center">
-  <strong>Local-first CLI control for Avalon Mini 3, Nano 3S, and Avalon Q miners</strong><br>
+  <strong>Local-first miner control for Avalon and Bitaxe</strong><br>
   Monitor, automate, and manage fleets without vendor apps or cloud logins.
 </p>
 
@@ -64,6 +64,7 @@
 - Avalon Mini 3
 - Avalon Nano 3S
 - Avalon Q
+- Bitaxe with AxeOS (telemetry; pause/resume on the verified firmware below)
 
 ## Quick start
 
@@ -165,6 +166,37 @@ and share/error counters.
 Unavailable optional measurements are `null`; a failed required response exits
 with code 1. Each request has a configurable timeout and is sent once.
 This command does not change device settings.
+
+### Bitaxe (AxeOS)
+
+```bash
+thermal-key telemetry --backend bitaxe --host IP
+thermal-key bitaxe --host IP pause --apply
+thermal-key bitaxe --host IP resume --apply
+```
+
+Use the miner's private IPv4 address on a trusted LAN. The client reads
+`GET /api/system/info` for hashrate in TH/s, ASIC and voltage regulator
+temperatures, power, fan speeds, and the pause flag. Missing fields are `null`.
+`selected_pool_host` is based on the reported primary/fallback selection; it
+does not prove a live pool connection. Raw status, worker names, and passwords
+are not included. Other AxeOS-derived firmware may provide compatible telemetry
+without supporting control.
+
+Pause/resume is source-verified against the
+[AxeOS v2.15.4 API](https://github.com/bitaxeorg/ESP-Miner/blob/v2.15.4/main/http_server/openapi.yaml)
+and tested offline. Writes require that exact reported version, a readable
+pause flag, and `--apply`. Resume also requires a valid ASIC temperature and
+inactive firmware overheat protection. Thermal Key sends no write if the
+desired flag is already set. Otherwise it sends one POST and checks the flag
+with a new GET. Exit code `0` means confirmed or already set, `1` means failed
+or unconfirmed (read status before retrying), and `2` means invalid usage.
+
+The flag is not proof of zero noise, zero power, or productive mining. It is
+not persistent across a reboot. Keep the firmware's thermal protection and
+recheck the pause schedule after a restart. Thermal Key does not change clocks,
+voltage, fans, or pools on Bitaxe. Python integrations can use
+`thermal_key.bitaxe.BitaxeClient.read_snapshot()` and `set_paused(bool)`.
 
 ### Mujina telemetry (beta)
 

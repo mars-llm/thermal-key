@@ -1,7 +1,7 @@
-"""Unified entry point for Avalon control and miner telemetry."""
+"""Unified entry point for local miner control and telemetry."""
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 import sys
 
@@ -11,7 +11,7 @@ import telemetry
 import thermal
 
 from .access import resolve_avalon_password
-from . import nano3s
+from . import bitaxe, nano3s
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,7 @@ class TelemetryBackend:
 
 BACKENDS = {
     "avalon-q": TelemetryBackend(telemetry.QTelemetryClient, 4028),
+    "bitaxe": TelemetryBackend(bitaxe.BitaxeClient, 80),
     "mujina": TelemetryBackend(mujina_telemetry.MujinaTelemetryClient, mujina_telemetry.DEFAULT_PORT, "127.0.0.1"),
 }
 
@@ -39,7 +40,7 @@ def _snapshot(args):
     backend = BACKENDS[args.backend]
     host = args.host if args.host is not None else backend.default_host
     if not host:
-        args.command_parser.error("--host is required for Avalon Q telemetry")
+        args.command_parser.error(f"--host is required for {args.backend} telemetry")
     try:
         client = backend.client(host, backend.port if args.port is None else args.port, args.timeout)
         print(json.dumps(client.read_snapshot(), allow_nan=False))
@@ -57,6 +58,21 @@ def _run_guardian(args):
     return guardian.run_cli(args, args.command_parser)
 
 
+def _run_bitaxe(args):
+    if not args.apply:
+        args.command_parser.error("--apply is required to change Bitaxe mining state")
+    try:
+        client = bitaxe.BitaxeClient(args.host, args.port, args.timeout)
+    except ValueError as error:
+        args.command_parser.error(str(error))
+    result = client.set_paused(args.action == "pause")
+    print(json.dumps(asdict(result)))
+    if not result.ok:
+        print(f"{result.status}: {result.message}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
     parser = ThermalKeyParser(prog="thermal-key", description=__doc__)
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
@@ -67,6 +83,14 @@ def main(argv=None):
     nano = commands.add_parser("nano3s", help="Nano 3S capabilities and verified operator settings")
     nano3s.configure_cli(nano)
     nano.set_defaults(handler=nano3s.run_cli)
+
+    axe = commands.add_parser("bitaxe", help="Pause or resume mining on supported AxeOS firmware")
+    axe.add_argument("--host", required=True)
+    axe.add_argument("--port", type=int, default=80)
+    axe.add_argument("--timeout", type=float, default=3)
+    axe.add_argument("action", choices=("pause", "resume"))
+    axe.add_argument("--apply", action="store_true", help="Explicitly allow a mining state change")
+    axe.set_defaults(handler=_run_bitaxe, command_parser=axe)
 
     snapshot = commands.add_parser("telemetry", help="One read-only JSON snapshot")
     snapshot.add_argument("--backend", choices=tuple(BACKENDS), required=True)

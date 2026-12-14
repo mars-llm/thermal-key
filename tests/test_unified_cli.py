@@ -18,15 +18,16 @@ class UnifiedCliTests(unittest.TestCase):
         with patch("thermal.socket.socket") as socket, patch("thermal_key.access.subprocess.run") as resolve, \
                 redirect_stdout(io.StringIO()) as out:
             self.assertEqual(cli.main([]), 0)
-        for name in ("avalon", "telemetry", "guardian"):
+        for name in ("avalon", "bitaxe", "telemetry", "guardian"):
             self.assertIn(name, out.getvalue())
         socket.assert_not_called()
         resolve.assert_not_called()
 
-    def test_both_backends_share_one_telemetry_command(self):
+    def test_backends_share_one_telemetry_command(self):
         for name, argv, expected in (
             ("mujina", [], ("127.0.0.1", 7785, 3)),
             ("avalon-q", ["--host", "192.0.2.1", "--timeout", "2", "--port", "4029"], ("192.0.2.1", 4029, 2)),
+            ("bitaxe", ["--host", "10.0.0.1"], ("10.0.0.1", 80, 3)),
         ):
             original = cli.BACKENDS[name]
             client = Mock()
