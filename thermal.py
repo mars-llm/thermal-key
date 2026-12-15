@@ -973,6 +973,82 @@ class _ExchangeError(Exception):
         self.retryable = retryable
 
 
+@dataclass(frozen=True)
+class QSchedule:
+    """Avalon_mm soft_onoff_thread uses Unix seconds, not a delay."""
+
+    standby: bool
+    epoch: int
+
+    @classmethod
+    def prepare(cls, snapshot, standby, *, owned_off=None):
+        m = snapshot["metrics"]
+        now = m.get("device_epoch")
+        off, on = m.get("soft_off_epoch"), m.get("soft_on_epoch")
+        if (type(standby) is not bool or snapshot.get("model") != "Avalon Q"
+                or snapshot.get("firmware_version") != "25052801_14a19a2"
+                or m.get("work_mode") != "Eco" or m.get("fan_error") != 0
+                or type(now) is not int or abs(now - time.time()) > 5
+                or any(type(t) is not int or not 0 <= t < now - 3 for t in (off, on))
+                or m.get("work_total_mh") is None):
+            raise ValueError("Q firmware, telemetry, clock or timers not ready")
+        if standby:
+            if m.get("operating_state") != "Working":
+                raise ValueError("Q is not working")
+        elif (m.get("operating_state") != "Standby" or m.get("soft_off_reason") != 4
+              or off != owned_off or off <= on or m.get("instant_gh_s") != 0
+              or not 0 < (m.get("inlet_temperature_c") or 0) < 35):
+            raise ValueError("Q is not in the expected API standby")
+        return cls(standby, now + 10)
+
+    def send(self, host, port, timeout, *, before_send):
+        """One bounded FMS request. Acceptance never confirms the transition."""
+        verb = "softoff" if self.standby else "softon"
+        sent = False
+        try:
+            with socket.create_connection((host, port), timeout=timeout) as sock:
+                if not before_send() or not 3 <= self.epoch - time.time() <= 15:
+                    return CommandResult(CommandOutcome.NOT_SENT, detail="Q gate or clock changed")
+                deadline = time.monotonic() + timeout
+                sent = True
+                sock.sendall(f"ascset|0,{verb},1:{self.epoch}".encode("ascii"))
+                data = b""
+                while len(data) < 1024 and b"|" not in data and b"\0" not in data:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    sock.settimeout(remaining)
+                    chunk = sock.recv(1024 - len(data))
+                    if not chunk:
+                        break
+                    data += chunk
+                status = data.split(b"|")[0].split(b"\0")[0].decode("ascii", "replace")
+                if re.fullmatch(r"STATUS=I,When=\d+,Code=118,Msg=ASC 0 set info: success "
+                                + f"{verb}:{self.epoch},Description=.*", status):
+                    return CommandResult(CommandOutcome.DEVICE_REPORTED_SUCCESS)
+        except OSError:
+            if not sent:
+                return CommandResult(CommandOutcome.NOT_SENT, detail="Q connection failed")
+        return CommandResult(CommandOutcome.OUTCOME_UNKNOWN, detail="Q timer not confirmed")
+
+    def confirmed(self, first, second):
+        """Compare two post-deadline readings; the rolling rate lags both edges."""
+        timer = "soft_off_epoch" if self.standby else "soft_on_epoch"
+        state = "Standby" if self.standby else "Working"
+        for m in (first, second):
+            if (m.get(timer) != self.epoch or m.get("operating_state") != state
+                    or m.get("work_total_mh") is None or m.get("work_mode") != "Eco"
+                    or (m.get("device_epoch") or 0) < self.epoch
+                    or m.get("fan_error") != 0):
+                return False
+            if self.standby and (m.get("soft_off_reason") != 4 or m.get("instant_gh_s") != 0):
+                return False
+        if second["device_epoch"] - first["device_epoch"] < 5:
+            return False
+        delta = second["work_total_mh"] - first["work_total_mh"]
+        return delta == 0 if self.standby else delta > 0
+
+
 class Miner:
     """CGMiner API client."""
 

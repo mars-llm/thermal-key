@@ -196,5 +196,62 @@ class TelemetryTests(unittest.TestCase):
             telemetry.mini3_operating_metrics(failed)
 
 
+class QTimerTests(unittest.TestCase):
+    def setUp(self):
+        clock = patch("thermal.time.time", return_value=1800000000)
+        clock.start()
+        self.addCleanup(clock.stop)
+        v, s, t = responses("STATE[1] WORKMODE[0] FanErr[0] SoftOffTime[60] "
+                            "SoftOnTime[0] SoftOFF[4] GHSspd[0.00] ITemp[22]")
+        v["VERSION"][0]["LVERSION"] = "25052801_14a19a2"
+        t["STATUS"][0]["When"] = 1800000000
+        t["SUMMARY"][0]["Total MH"] = 123
+        self.snapshot = telemetry.normalize_snapshot(v, s, t)
+        self.m = self.snapshot["metrics"]
+
+    def test_schedule_and_confirmation(self):
+        cmd = thermal.QSchedule.prepare(self.snapshot, True)
+        self.assertEqual(cmd.epoch, 1800000010)
+        with patch("thermal.socket.create_connection") as connect:
+            sock = connect.return_value.__enter__.return_value
+            sock.recv.side_effect = [b"STATUS=I,When=1800000000,Code=118,Msg=ASC 0 set info: ",
+                                     b"success softoff:1800000010,Description=cgminer|"]
+            self.assertEqual(cmd.send("host", 4028, 3, before_send=lambda: True).outcome,
+                             thermal.CommandOutcome.DEVICE_REPORTED_SUCCESS)
+            sock.sendall.assert_called_once_with(b"ascset|0,softoff,1:1800000010")
+        a = dict(self.m, device_epoch=cmd.epoch, operating_state="Standby", soft_off_epoch=cmd.epoch)
+        b = dict(a, device_epoch=cmd.epoch+6)
+        self.assertTrue(cmd.confirmed(a, b))
+        self.assertFalse(cmd.confirmed(a, a))
+        self.assertFalse(cmd.confirmed(a, dict(b, work_total_mh=124)))
+        self.assertFalse(cmd.confirmed(a, dict(b, instant_gh_s=None)))
+
+    def test_resume_only_expected_standby(self):
+        self.m.update(operating_state="Standby")
+        with self.assertRaises(ValueError):
+            thermal.QSchedule.prepare(self.snapshot, False)
+        cmd = thermal.QSchedule.prepare(self.snapshot, False, owned_off=60)
+        a = dict(self.m, device_epoch=cmd.epoch, operating_state="Working", soft_on_epoch=cmd.epoch)
+        b = dict(a, device_epoch=cmd.epoch+6)
+        self.assertFalse(cmd.confirmed(a, b))
+        self.assertTrue(cmd.confirmed(a, dict(b, work_total_mh=124)))
+        for key, value in (("soft_off_reason", 3), ("device_epoch", 1), ("soft_on_epoch", 1800000010),
+                           ("inlet_temperature_c", None), ("fan_error", 1), ("work_mode", "Standard")):
+            with self.subTest(key=key), patch.dict(self.m, {key: value}), self.assertRaises(ValueError):
+                thermal.QSchedule.prepare(self.snapshot, False, owned_off=60)
+
+    def test_no_retry_or_false_success(self):
+        cmd = thermal.QSchedule.prepare(self.snapshot, True)
+        with patch("thermal.socket.create_connection") as connect:
+            sock = connect.return_value.__enter__.return_value
+            self.assertEqual(cmd.send("host", 4028, 3, before_send=lambda: False).outcome,
+                             thermal.CommandOutcome.NOT_SENT)
+            sock.sendall.assert_not_called()
+            sock.recv.side_effect = TimeoutError()
+            self.assertEqual(cmd.send("host", 4028, 3, before_send=lambda: True).outcome,
+                             thermal.CommandOutcome.OUTCOME_UNKNOWN)
+            sock.sendall.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

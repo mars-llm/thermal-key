@@ -157,6 +157,11 @@ def normalize_snapshot(version, stats, summary):
         "hashrate_th_s": hashrate / 1_000_000,
         # The lifetime average stays positive after hashing stops.
         "hashrate_5s_th_s": recent / 1_000_000 if recent is not None else None,
+        "device_epoch": _integer(summary["STATUS"][0].get("When")),
+        "soft_off_epoch": _integer(field("SoftOffTime")),
+        "soft_on_epoch": _integer(field("SoftOnTime")),
+        "soft_off_reason": _integer(field("SoftOFF")),
+        "instant_gh_s": _number(field("GHSspd")),
         "work_total_mh": _number(totals.get("Total MH")),
         "uptime_minutes": elapsed / 60,
         "inlet_temperature_c": temperature("ITemp"),
