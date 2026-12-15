@@ -147,6 +147,7 @@ def normalize_snapshot(version, stats, summary):
         return None if chip and value is not None and value <= 0 else value
 
     hashrate = _number(totals.get("MHS av"))
+    recent = _number(totals.get("MHS 5s"))
     elapsed = _number(totals.get("Elapsed"))
     if hashrate is None or elapsed is None:
         raise TelemetryError("Missing summary measurements")
@@ -154,6 +155,9 @@ def normalize_snapshot(version, stats, summary):
     state = _integer(field("STATE"), maximum=3)
     metrics = {
         "hashrate_th_s": hashrate / 1_000_000,
+        # The lifetime average stays positive after hashing stops.
+        "hashrate_5s_th_s": recent / 1_000_000 if recent is not None else None,
+        "work_total_mh": _number(totals.get("Total MH")),
         "uptime_minutes": elapsed / 60,
         "inlet_temperature_c": temperature("ITemp"),
         "board_inlet_temperature_c": temperature("HBITemp", chip=True),

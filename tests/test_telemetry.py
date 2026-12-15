@@ -23,6 +23,18 @@ def responses(text=None):
 
 
 class TelemetryTests(unittest.TestCase):
+    def test_q_standby_keeps_average_separate_from_recent_work(self):
+        frames = responses("STATE[2] WORKMODE[0]")
+        summary = frames[2]["SUMMARY"][0]
+        for rate, total, expected in [(None, None, None), ("bad", -1, None),
+                                      (0, 123, 0), (55_000_000, 456, 55)]:
+            summary.update({"MHS 5s": rate, "Total MH": total})
+            metrics = telemetry.normalize_snapshot(*frames)["metrics"]
+            self.assertEqual(metrics["operating_state"], "Standby")
+            self.assertEqual(metrics["hashrate_th_s"], 50)
+            self.assertEqual(metrics["hashrate_5s_th_s"], expected)
+            self.assertEqual(metrics["work_total_mh"], total if expected is not None else None)
+
     def test_snapshot_units_and_exact_output_schema(self):
         result = telemetry.normalize_snapshot(*responses())
         self.assertEqual(set(result), {"schema_version", "observed_at", "model", "firmware_version", "api_version", "metrics"})
